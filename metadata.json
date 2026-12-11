@@ -1,0 +1,6 @@
+{
+  "name": "Faysal Native",
+  "description": "All-in-one HTML & PHP to Native Android app builder with custom app logo picker, runtime permissions, anti-tamper security shield, and APK/AAB export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,594 @@
+package com.example
+
+import com.example.engine.AdminNotificationApi
+import com.example.engine.DeviceQuotaGuard
+import com.example.engine.HtmlToNativeParser
+import com.example.engine.NativeCodeGenerator
+import com.example.engine.NativeUiNode
+import com.example.engine.PackageBuilderEngine
+import com.example.engine.PhpRuntimePreprocessor
+import com.example.engine.PremiumPlanManager
+import com.example.engine.SubscriptionState
+import com.example.engine.TemplateCatalog
+import com.example.model.AppProject
+import com.example.model.CustomAssetItem
+import com.example.model.CustomNotificationConfig
+import com.example.model.CustomNotificationMessage
+import com.example.model.NotificationScheduleMode
+import com.example.model.PermissionCatalog
+import com.example.model.ScreenOrientationMode
+import com.example.model.SecurityCatalog
+import com.example.model.SourceLanguage
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import java.util.Calendar
+import java.util.TimeZone
+import java.util.zip.ZipFile
+
+class HopeNativeEngineTest {
+
+    @Test
+    fun parserExtractsTitleCardsButtonsAndInputs() {
+        val parsed = HtmlToNativeParser.parse(TemplateCatalog.starterHtmlDefault, "Fallback")
+        assertEquals("My Native App", parsed.title)
+        assertTrue(parsed.nodes.any { it is NativeUiNode.HeroBanner })
+        assertTrue(parsed.cardCount >= 2)
+        assertTrue(parsed.buttonCount >= 2)
+        assertTrue(parsed.inputCount >= 2)
+        assertTrue(parsed.navCount == 3)
+    }
+
+    @Test
+    fun phpPreprocessorEvaluatesVariablesForeachAndShortEcho() {
+        val phpTemplate = TemplateCatalog.templates.first { it.id == "php_dynamic_store" }
+        val evaluated = PhpRuntimePreprocessor.evaluate(phpTemplate.htmlContent, phpTemplate.defaultAppName)
+        assertFalse(evaluated.contains("<?php"))
+        assertTrue(evaluated.contains("PHP Native Bazar"))
+        assertTrue(evaluated.contains("Wireless Earbuds"))
+
+        val parsed = HtmlToNativeParser.parse(phpTemplate.htmlContent, phpTemplate.defaultAppName)
+        assertEquals("PHP Native Bazar", parsed.title)
+    }
+
+    @Test
+    fun codeGeneratorIncludesPermissionsAndSecurityShields() {
+        val project = AppProject(
+            id = 1L,
+            appName = "ShopNative",
+            packageName = "com.test.shopnative",
+            sourceLanguage = SourceLanguage.PHP_HYBRID,
+            htmlContent = TemplateCatalog.starterHtmlDefault,
+            enabledPermissions = setOf("INTERNET", "CAMERA", "POST_NOTIFICATIONS", "ACCESS_COARSE_LOCATION"),
+            securityOptions = SecurityCatalog.allIds()
+        )
+        val manifest = NativeCodeGenerator.generateManifestXml(project)
+        assertTrue(manifest.contains("android.permission.CAMERA"))
+        assertTrue(manifest.contains("""android:allowBackup="false""""))
+        assertTrue(manifest.contains("""android:usesCleartextTraffic="false""""))
+
+        val shieldKt = NativeCodeGenerator.generateSecurityShieldKt(project)
+        assertTrue(shieldKt.contains("WindowManager.LayoutParams.FLAG_SECURE"))
+        assertTrue(shieldKt.contains("Debug.isDebuggerConnected()"))
+
+        val proguard = NativeCodeGenerator.generateProguardRules(project)
+        assertTrue(proguard.contains("-repackageclasses"))
+
+        val parsed = HtmlToNativeParser.parse(project.htmlContent, project.appName)
+        val mainKt = NativeCodeGenerator.generateMainActivityKt(project, parsed)
+        assertTrue(mainKt.contains("SecurityShield.verifyEnvironment"))
+        assertTrue(mainKt.contains("RequestMultiplePermissions"))
+    }
+
+    @Test
+    fun packageBuilderCreatesInstallableSignedApkWithDexBinaryManifestAndCustomAssets() {
+        val dexFile = File("src/main/assets/runtime_classes.dex").takeIf { it.exists() }
+            ?: File("app/src/main/assets/runtime_classes.dex")
+        val arscFile = File("src/main/assets/runtime_resources.arsc").takeIf { it.exists() }
+            ?: File("app/src/main/assets/runtime_resources.arsc")
+        val iconFile = File("src/main/assets/runtime_ic_launcher.png").takeIf { it.exists() }
+            ?: File("app/src/main/assets/runtime_ic_launcher.png")
+
+        val outDir = File("/tmp/faysal_verify_apk").apply { mkdirs() }
+        val customCss = File(outDir, "custom_style.css").apply {
+            writeText("body { background: #121212; }")
+        }
+        val project = AppProject(
+            id = 99L,
+            appName = "Demo Native App",
+            packageName = "com.faysalnative.demoapp",
+            versionName = "1.2.0",
+            versionCode = 2,
+            orientationMode = ScreenOrientationMode.SENSOR,
+            fullscreenMode = true,
+            htmlContent = TemplateCatalog.starterHtmlDefault,
+            enabledPermissions = setOf("INTERNET", "CAMERA", "POST_NOTIFICATIONS", "VIBRATE"),
+            securityOptions = SecurityCatalog.defaultEnabledIds(),
+            customAssets = listOf(
+                CustomAssetItem(
+                    id = "css1",
+                    fileName = "css/style.css",
+                    storedPath = customCss.absolutePath,
+                    mimeType = "text/css",
+                    sizeBytes = customCss.length()
+                )
+            ),
+            notificationConfig = CustomNotificationConfig(
+                enabled = true,
+                senderName = "Faysal Alerts",
+                scheduleMode = NotificationScheduleMode.RANDOM,
+                randomMinMinutes = 30,
+                randomMaxMinutes = 120,
+                messages = listOf(
+                    CustomNotificationMessage(id = "m1", title = "Special Deal", body = "Check new offers inside!"),
+                    CustomNotificationMessage(id = "m2", title = "Daily Tip", body = "Open the app now!")
+                )
+            )
+        )
+
+        val result = PackageBuilderEngine.buildAllArtifactsFromTemplates(
+            exportBaseDir = outDir,
+            project = project,
+            runtimeDex = dexFile.readBytes(),
+            runtimeArsc = arscFile.readBytes(),
+            defaultIconPng = iconFile.readBytes(),
+            onLog = {}
+        )
+
+        assertTrue(result.apkFile.exists())
+        assertTrue(result.apkFile.length() > 12_000L)
+        ZipFile(result.apkFile).use { zip ->
+            assertTrue(zip.getEntry("AndroidManifest.xml") != null)
+            assertTrue(zip.getEntry("classes.dex") != null)
+            assertTrue(zip.getEntry("resources.arsc") != null)
+            assertTrue(zip.getEntry("META-INF/CERT.RSA") != null)
+            assertTrue(zip.getEntry("assets/notif_logo.png") != null)
+            assertTrue(zip.getEntry("assets/enc/css/style.css") != null)
+            val cfgEntry = zip.getEntry("assets/app_config.json")
+            assertTrue(cfgEntry != null)
+            val cfgText = zip.getInputStream(cfgEntry).bufferedReader().use { it.readText() }
+            assertTrue(cfgText.contains("\"fullscreenMode\": true"))
+            assertTrue(cfgText.contains("\"notifEnabled\": true"))
+            assertTrue(cfgText.contains("\"notifScheduleMode\": \"RANDOM\""))
+            assertTrue(cfgText.contains("Faysal Alerts"))
+            assertTrue(cfgText.contains("Special Deal"))
+
+            // Verify FS2 encrypted envelope app_sec.dat & encrypted payload
+            val secEntry = zip.getEntry("assets/app_sec.dat")
+            assertTrue(secEntry != null)
+            val secBytes = zip.getInputStream(secEntry).readBytes()
+            assertEquals('F'.code.toByte(), secBytes[0])
+            assertEquals('S'.code.toByte(), secBytes[1])
+            assertEquals('2'.code.toByte(), secBytes[2])
+
+            val xorKey = (project.packageName.hashCode() and 0x7F).coerceAtLeast(19)
+            val secPlain = PackageBuilderEngine.fs2DecryptBytes(
+                secBytes,
+                "${project.packageName}|FaysalSecV2|$xorKey"
+            )
+            assertTrue(secPlain != null)
+            val secJson = secPlain!!.toString(Charsets.UTF_8)
+            assertTrue(secJson.contains("com.faysalnative.demoapp"))
+            assertTrue(secJson.contains("\"certSha256\": \""))
+
+            // Ensure repackaged package name CANNOT decrypt app_sec.dat
+            val wrongPkgPlain = PackageBuilderEngine.fs2DecryptBytes(
+                secBytes,
+                "com.hacker.clone|FaysalSecV2|$xorKey"
+            )
+            assertTrue(wrongPkgPlain == null)
+
+            // Ensure HTML payload is NOT stored as readable plaintext
+            val payloadEntry = zip.getEntry("assets/app_payload.enc")
+            assertTrue(payloadEntry != null)
+            val encPayloadBytes = zip.getInputStream(payloadEntry).readBytes()
+            assertFalse(encPayloadBytes.toString(Charsets.UTF_8).contains("Welcome to Faysal Native"))
+        }
+
+        val genManifest = NativeCodeGenerator.generateManifestXml(project)
+        assertTrue(genManifest.contains("NativeNotificationReceiver"))
+        assertTrue(genManifest.contains("RECEIVE_BOOT_COMPLETED"))
+    }
+
+    @Test
+    fun webviewUrlPresetConfiguresLiveUrlAndNetworkManifest() {
+        val project = AppProject(
+            id = 55L,
+            appName = "Tourney Web",
+            packageName = "com.faysalnative.tourney",
+            sourceLanguage = SourceLanguage.WEBVIEW_URL,
+            phpEndpointUrl = "http://tournament.example.com",
+            htmlContent = TemplateCatalog.webviewFallbackHtml("Tourney Web", "http://tournament.example.com"),
+            securityOptions = SecurityCatalog.defaultEnabledIds()
+        )
+        val manifest = NativeCodeGenerator.generateManifestXml(project)
+        assertTrue(manifest.contains("android.permission.INTERNET"))
+        assertTrue(manifest.contains("""android:usesCleartextTraffic="true""""))
+        val parsed = HtmlToNativeParser.parse(project.htmlContent, project.appName)
+        val mainKt = NativeCodeGenerator.generateMainActivityKt(project, parsed)
+        assertTrue(mainKt.contains("""loadUrl("http://tournament.example.com")"""))
+    }
+
+    @Test
+    fun permissionCatalogHasComprehensivePermissions() {
+        assertTrue(PermissionCatalog.allPermissions.size >= 30)
+        assertTrue(PermissionCatalog.essentialIds().contains("INTERNET"))
+        assertTrue(PermissionCatalog.allIds().contains("CAMERA"))
+        assertTrue(PermissionCatalog.allIds().contains("BODY_SENSORS"))
+        assertTrue(PermissionCatalog.allIds().contains("FOREGROUND_SERVICE"))
+    }
+
+    @Test
+    fun packageSanitizationAndPersistentSigningRemainValidAcrossBuilds() {
+        assertEquals(
+            "com.faysalnative.app24live",
+            com.example.engine.BinaryManifestCompiler.sanitizePackageName("", "24Live")
+        )
+        assertEquals(
+            "com.test.a7star",
+            com.example.engine.BinaryManifestCompiler.sanitizePackageName("com.test.7star", "7Star")
+        )
+
+        val keyDir = File("/tmp/faysal_verify_apk/test_keys").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        val id1 = com.example.engine.ApkSignerEngine.loadOrCreatePersistentIdentity(keyDir)
+        val id2 = com.example.engine.ApkSignerEngine.loadOrCreatePersistentIdentity(keyDir)
+        assertTrue(id1.certDer.contentEquals(id2.certDer))
+
+        val arscFile = File("src/main/assets/runtime_resources.arsc").takeIf { it.exists() }
+            ?: File("app/src/main/assets/runtime_resources.arsc")
+        val patched = PackageBuilderEngine.patchResourcesPackageName(arscFile.readBytes(), "com.faysalnative.demoapp")
+        val utf16 = "com.faysalnative.demoapp".toByteArray(Charsets.UTF_16LE)
+        assertTrue(patched.toList().windowed(utf16.size).any { it.toByteArray().contentEquals(utf16) })
+    }
+
+    @Test
+    fun rebuildDeletesOldArtifactsAndUpdatesPermissionsVersionAndCode() {
+        val dexFile = File("src/main/assets/runtime_classes.dex").takeIf { it.exists() }
+            ?: File("app/src/main/assets/runtime_classes.dex")
+        val arscFile = File("src/main/assets/runtime_resources.arsc").takeIf { it.exists() }
+            ?: File("app/src/main/assets/runtime_resources.arsc")
+        val iconFile = File("src/main/assets/runtime_ic_launcher.png").takeIf { it.exists() }
+            ?: File("app/src/main/assets/runtime_ic_launcher.png")
+
+        val exportDir = File("/tmp/faysal_rebuild_test").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+
+        val v1Project = AppProject(
+            id = 77L,
+            appName = "Tourney App",
+            packageName = "com.faysalnative.tourneyapp",
+            versionName = "1.0.0",
+            versionCode = 1,
+            htmlContent = "<html><body><h1>Version One</h1></body></html>",
+            enabledPermissions = PermissionCatalog.essentialIds(),
+            securityOptions = SecurityCatalog.defaultEnabledIds()
+        )
+        val v1Result = PackageBuilderEngine.buildAllArtifactsFromTemplates(
+            exportBaseDir = exportDir,
+            project = v1Project,
+            runtimeDex = dexFile.readBytes(),
+            runtimeArsc = arscFile.readBytes(),
+            defaultIconPng = iconFile.readBytes(),
+            onLog = {}
+        )
+        assertTrue(v1Result.apkFile.exists())
+        assertTrue(v1Result.aabFile.exists())
+
+        val v2Project = v1Project.copy(
+            versionName = "2.0.0",
+            versionCode = 2,
+            htmlContent = "<html><body><h1>Version Two Updated</h1></body></html>",
+            enabledPermissions = PermissionCatalog.allIds(),
+            notificationConfig = CustomNotificationConfig(
+                enabled = true,
+                senderName = "Tourney Alerts",
+                messages = listOf(CustomNotificationMessage(id = "n1", title = "Match Live", body = "Join now!"))
+            )
+        )
+        val v2Result = PackageBuilderEngine.buildAllArtifactsFromTemplates(
+            exportBaseDir = exportDir,
+            project = v2Project,
+            runtimeDex = dexFile.readBytes(),
+            runtimeArsc = arscFile.readBytes(),
+            defaultIconPng = iconFile.readBytes(),
+            onLog = {}
+        )
+
+        // Old v1 artifacts must be deleted; only latest v2 artifacts exist
+        assertFalse(v1Result.apkFile.exists())
+        assertFalse(v1Result.aabFile.exists())
+        assertTrue(v2Result.apkFile.exists())
+        assertTrue(v2Result.aabFile.exists())
+        assertTrue(v2Result.apkFile.name.contains("v2.0.0"))
+        val remainingApks = exportDir.listFiles { f -> f.extension == "apk" }.orEmpty()
+        assertEquals(1, remainingApks.size)
+
+        ZipFile(v2Result.apkFile).use { zip ->
+            val cfgText = zip.getInputStream(zip.getEntry("assets/app_config.json")).bufferedReader().use { it.readText() }
+            assertTrue(cfgText.contains("\"notifEnabled\": true"))
+            assertTrue(cfgText.contains("Match Live"))
+
+            val xorKey = (v2Project.packageName.hashCode() and 0x7F).coerceAtLeast(19)
+            val secBytes = zip.getInputStream(zip.getEntry("assets/app_sec.dat")).readBytes()
+            val secPlain = PackageBuilderEngine.fs2DecryptBytes(
+                secBytes,
+                "${v2Project.packageName}|FaysalSecV2|$xorKey"
+            )!!.toString(Charsets.UTF_8)
+            val appSecret = Regex(""""appSecret"\s*:\s*"([^"]+)"""").find(secPlain)!!.groupValues[1]
+            val encPayload = zip.getInputStream(zip.getEntry("assets/app_payload.enc")).readBytes()
+            val plainPayload = PackageBuilderEngine.fs2DecryptBytes(
+                encPayload,
+                "${v2Project.packageName}|FaysalAssetV2|$appSecret|$xorKey"
+            )!!.toString(Charsets.UTF_8)
+            assertTrue(plainPayload.contains("Version Two Updated"))
+            assertFalse(plainPayload.contains("Version One"))
+        }
+        val manifestV2 = NativeCodeGenerator.generateManifestXml(v2Project)
+        assertTrue(manifestV2.contains("android.permission.CAMERA"))
+        assertTrue(manifestV2.contains("android.permission.POST_NOTIFICATIONS"))
+    }
+
+    @Test
+    fun notificationSpecSupportsAndroid10Plus() {
+        val notifSpec = PermissionCatalog.findById("POST_NOTIFICATIONS")!!
+        assertTrue(notifSpec.titleEn.contains("Android 10+"))
+        assertTrue(notifSpec.titleBn.contains("Android 10+"))
+        assertFalse(notifSpec.titleEn.contains("Android 13+"))
+
+        val project = AppProject(
+            id = 88L,
+            appName = "CompatApp",
+            packageName = "com.faysalnative.compatapp",
+            htmlContent = TemplateCatalog.starterHtmlDefault,
+            enabledPermissions = setOf("INTERNET", "POST_NOTIFICATIONS")
+        )
+        val mainKt = NativeCodeGenerator.generateMainActivityKt(project, HtmlToNativeParser.parse(project.htmlContent, project.appName))
+        assertTrue(mainKt.contains("SDK_INT >= 33"))
+    }
+
+    @Test
+    fun adminNotificationPacketCryptoAndEndpointSecurity() {
+        val ensured = AdminNotificationApi.ensureCredentials(CustomNotificationConfig(adminPushEnabled = true))
+        assertTrue(ensured.adminChannelId.startsWith("fsn_"))
+        assertTrue(ensured.adminApiSecret.startsWith("fsk_"))
+
+        val now = 1_750_000_000_000L
+        val packet = AdminNotificationApi.encryptAndSignPacket(
+            apiSecret = ensured.adminApiSecret,
+            sender = "Tournament HQ",
+            title = "Final Match Live!",
+            body = "Join Room #402 immediately.",
+            timestampMs = now
+        )
+        assertTrue(packet.startsWith("FSN1."))
+
+        val decrypted = AdminNotificationApi.verifyAndDecryptPacket(
+            rawPacket = packet,
+            apiSecret = ensured.adminApiSecret,
+            nowMs = now + 5_000L
+        )
+        assertNotNull(decrypted)
+        assertEquals("Tournament HQ", decrypted!!.sender)
+        assertEquals("Final Match Live!", decrypted.title)
+        assertEquals("Join Room #402 immediately.", decrypted.body)
+
+        // Wrong secret fails HMAC
+        assertNull(
+            AdminNotificationApi.verifyAndDecryptPacket(
+                rawPacket = packet,
+                apiSecret = "fsk_wrongsecretkey0000000000",
+                nowMs = now + 5_000L
+            )
+        )
+
+        // Tampered packet fails HMAC
+        val tampered = packet.dropLast(2) + if (packet.endsWith("00")) "ff" else "00"
+        assertNull(
+            AdminNotificationApi.verifyAndDecryptPacket(
+                rawPacket = tampered,
+                apiSecret = ensured.adminApiSecret,
+                nowMs = now + 5_000L
+            )
+        )
+
+        // Expired packet (> 24h) fails anti-replay check
+        assertNull(
+            AdminNotificationApi.verifyAndDecryptPacket(
+                rawPacket = packet,
+                apiSecret = ensured.adminApiSecret,
+                nowMs = now + 25L * 60L * 60L * 1000L
+            )
+        )
+
+        // Custom HTTPS endpoint validation blocks HTTP & SSRF targets
+        assertTrue(AdminNotificationApi.validateCustomEndpoint("https://push.myhost.example/notify").isSuccess)
+        assertTrue(AdminNotificationApi.validateCustomEndpoint("http://push.myhost.example/notify").isFailure)
+        assertTrue(AdminNotificationApi.validateCustomEndpoint("https://localhost/notify").isFailure)
+        assertTrue(AdminNotificationApi.validateCustomEndpoint("https://127.0.0.1/notify").isFailure)
+        assertTrue(AdminNotificationApi.validateCustomEndpoint("https://192.168.0.10/notify").isFailure)
+        assertTrue(AdminNotificationApi.validateCustomEndpoint("https://user:pass@push.myhost.example/notify").isFailure)
+
+        val project = AppProject(
+            id = 101L,
+            appName = "Tourney Pro",
+            packageName = "com.faysalnative.tourneypro",
+            htmlContent = TemplateCatalog.starterHtmlDefault,
+            notificationConfig = ensured
+        )
+        val adminHtml = AdminNotificationApi.generateAdminPanelHtml(project, ensured, isBn = true)
+        val userHtml = AdminNotificationApi.generateUserPanelHtmlSnippet(project, ensured, isBn = true)
+        assertTrue(adminHtml.contains("fsnEncryptAndSign"))
+        assertTrue(adminHtml.contains("statusEl.textContent"))
+        assertTrue(userHtml.contains("fsnVerifyAndDecrypt"))
+        assertTrue(userHtml.contains("HopeNative.notifyWithId"))
+    }
+
+    @Test
+    fun adminNotificationApkPackagingKeepsSecretsEncryptedInSecDat() {
+        val dexFile = File("src/main/assets/runtime_classes.dex").takeIf { it.exists() }
+            ?: File("app/src/main/assets/runtime_classes.dex")
+        val arscFile = File("src/main/assets/runtime_resources.arsc").takeIf { it.exists() }
+            ?: File("app/src/main/assets/runtime_resources.arsc")
+        val iconFile = File("src/main/assets/runtime_ic_launcher.png").takeIf { it.exists() }
+            ?: File("app/src/main/assets/runtime_ic_launcher.png")
+
+        val exportDir = File("/tmp/faysal_admin_push_apk_test").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        val adminCfg = AdminNotificationApi.ensureCredentials(
+            CustomNotificationConfig(
+                adminPushEnabled = true,
+                senderName = "Tourney Admin"
+            )
+        )
+        val project = AppProject(
+            id = 123L,
+            appName = "AdminPush Demo",
+            packageName = "com.faysalnative.adminpushdemo",
+            htmlContent = TemplateCatalog.starterHtmlDefault,
+            enabledPermissions = emptySet(),
+            securityOptions = SecurityCatalog.defaultEnabledIds(),
+            notificationConfig = adminCfg
+        )
+
+        val result = PackageBuilderEngine.buildAllArtifactsFromTemplates(
+            exportBaseDir = exportDir,
+            project = project,
+            runtimeDex = dexFile.readBytes(),
+            runtimeArsc = arscFile.readBytes(),
+            defaultIconPng = iconFile.readBytes(),
+            onLog = {}
+        )
+
+        assertTrue(result.apkFile.exists())
+        ZipFile(result.apkFile).use { zip ->
+            val cfgText = zip.getInputStream(zip.getEntry("assets/app_config.json")).bufferedReader().use { it.readText() }
+            assertTrue(cfgText.contains("\"adminPushEnabled\": true"))
+            assertFalse(cfgText.contains("adminApiSecret"))
+            assertFalse(cfgText.contains(adminCfg.adminApiSecret))
+
+            val secBytes = zip.getInputStream(zip.getEntry("assets/app_sec.dat")).readBytes()
+            val xorKey = (project.packageName.hashCode() and 0x7F).coerceAtLeast(19)
+            val secPlain = PackageBuilderEngine.fs2DecryptBytes(
+                secBytes,
+                "${project.packageName}|FaysalSecV2|$xorKey"
+            )!!.toString(Charsets.UTF_8)
+            assertTrue(secPlain.contains("\"adminPushEnabled\": true"))
+            assertTrue(secPlain.contains(adminCfg.adminChannelId))
+            assertTrue(secPlain.contains(adminCfg.adminApiSecret))
+        }
+
+        val manifest = NativeCodeGenerator.generateManifestXml(project)
+        assertTrue(manifest.contains("android.permission.INTERNET"))
+        assertTrue(manifest.contains("android.permission.POST_NOTIFICATIONS"))
+    }
+
+    @Test
+    fun premiumPlanSecretKeyWindowAndExpiryLifecycle() {
+        // Free plan allows max 5 projects and max 5 exports
+        assertEquals(5, PremiumPlanManager.MAX_FREE_PROJECTS)
+        assertEquals(5, PremiumPlanManager.MAX_FREE_EXPORTS)
+
+        val freeSub = SubscriptionState(freeProjectsCreatedEver = 4, freeExportsUsed = 4)
+        assertTrue(freeSub.canCreateProject(0))
+        assertTrue(freeSub.canCreateProject(4))
+        assertFalse(freeSub.canCreateProject(5))
+        assertTrue(freeSub.canExportBuild())
+        assertEquals(1, freeSub.remainingProjectsOnFree(0))
+        assertEquals(1, freeSub.remainingExportsOnFree())
+
+        // Deleting all projects cannot bypass the 5-project Free lifetime limit
+        val deletedBypassSub = SubscriptionState(freeProjectsCreatedEver = 5, freeExportsUsed = 5)
+        assertFalse(deletedBypassSub.canCreateProject(0))
+        assertFalse(deletedBypassSub.canExportBuild())
+        assertEquals(0, deletedBypassSub.remainingProjectsOnFree(0))
+        assertEquals(0, deletedBypassSub.remainingExportsOnFree())
+
+        // Exact example: key issued at 4:21 PM on 11-12-2026 => "421111226" (valid 4:21..4:31, invalid at 4:32)
+        val tz = TimeZone.getTimeZone("Asia/Dhaka")
+        val issueCal = Calendar.getInstance(tz).apply {
+            set(2026, Calendar.DECEMBER, 11, 16, 21, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val t421 = issueCal.timeInMillis
+        assertTrue(PremiumPlanManager.isSecretKeyValid("421111226", nowMs = t421, timeZone = tz))
+        assertTrue(PremiumPlanManager.isSecretKeyValid("1621111226", nowMs = t421, timeZone = tz))
+        assertTrue(PremiumPlanManager.isSecretKeyValid("421111226", nowMs = t421 + 10L * 60_000L, timeZone = tz)) // 4:31
+        assertFalse(PremiumPlanManager.isSecretKeyValid("421111226", nowMs = t421 + 11L * 60_000L, timeZone = tz)) // 4:32 expired
+        assertFalse(PremiumPlanManager.isSecretKeyValid("421101226", nowMs = t421, timeZone = tz)) // wrong date
+
+        // Midnight rollover check: key issued 23:55 on 11-12-2026 entered at 00:03 on 12-12-2026
+        val midnightCal = Calendar.getInstance(tz).apply {
+            set(2026, Calendar.DECEMBER, 12, 0, 3, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        assertTrue(PremiumPlanManager.isSecretKeyValid("2355111226", nowMs = midnightCal.timeInMillis, timeZone = tz))
+
+        // 7-day Premium lifecycle -> after 7 days reverts to Free mode & blocks new creates/exports
+        val activeSub = SubscriptionState(
+            premiumActivatedAtMs = t421,
+            premiumExpiresAtMs = t421 + PremiumPlanManager.PREMIUM_DURATION_MS,
+            freeProjectsCreatedEver = 5,
+            freeExportsUsed = 5,
+            hasEverHadPremium = true,
+            lastKnownTimeMs = t421
+        )
+        assertTrue(activeSub.isPremiumActive(t421 + 6L * 24L * 60L * 60L * 1000L))
+        assertTrue(activeSub.canCreateProject(20, t421 + 6L * 24L * 60L * 60L * 1000L))
+        assertTrue(activeSub.canExportBuild(t421 + 6L * 24L * 60L * 60L * 1000L))
+
+        val afterExpiryMs = t421 + PremiumPlanManager.PREMIUM_DURATION_MS + 60_000L
+        assertFalse(activeSub.isPremiumActive(afterExpiryMs))
+        assertTrue(activeSub.isExpired(afterExpiryMs))
+        assertFalse(activeSub.canCreateProject(1, afterExpiryMs))
+        assertFalse(activeSub.canExportBuild(afterExpiryMs))
+    }
+
+    @Test
+    fun deviceQuotaGuardSealMergeAndTamperProtection() {
+        val pkg = "com.example"
+        val anchor = "0123456789abcdef0123456789abcdef"
+        val original = SubscriptionState(
+            premiumActivatedAtMs = 1_750_000_000_000L,
+            premiumExpiresAtMs = 1_750_604_800_000L,
+            freeProjectsCreatedEver = 5,
+            freeExportsUsed = 5,
+            hasEverHadPremium = true,
+            lastKnownTimeMs = 1_750_100_000_000L
+        )
+
+        val sealed = DeviceQuotaGuard.sealState(original, pkg, anchor)
+        assertTrue(sealed.startsWith("FSQ1."))
+
+        val restored = DeviceQuotaGuard.unsealState(sealed, pkg, anchor)
+        assertNotNull(restored)
+        assertEquals(original, restored)
+
+        // Wrong device anchor or package must fail verification
+        assertNull(DeviceQuotaGuard.unsealState(sealed, pkg, "ffffffffffffffffffffffffffffffff"))
+        assertNull(DeviceQuotaGuard.unsealState(sealed, "com.other.app", anchor))
+
+        // Tampered HMAC envelope must fail verification
+        val tampered = sealed.dropLast(2) + if (sealed.endsWith("aa")) "bb" else "aa"
+        assertNull(DeviceQuotaGuard.unsealState(tampered, pkg, anchor))
+
+        // Reinstall scenario: fresh local state merges with recovered device quota record
+        val freshAfterReinstall = SubscriptionState()
+        val merged = freshAfterReinstall.mergeWith(restored!!)
+        assertEquals(5, merged.freeProjectsCreatedEver)
+        assertEquals(5, merged.freeExportsUsed)
+        assertTrue(merged.hasEverHadPremium)
+        assertFalse(merged.canCreateProject(0, nowMs = original.premiumExpiresAtMs + 1_000L))
+        assertFalse(merged.canExportBuild(nowMs = original.premiumExpiresAtMs + 1_000L))
+    }
+}

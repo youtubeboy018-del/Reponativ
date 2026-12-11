@@ -1,0 +1,29 @@
+<resources>
+    <string name="app_name">Faysal Native</string>
+    <string name="cd_studio_hero">Faysal Native Studio Banner</string>
+    <string name="cd_empty_projects">Empty projects illustration</string>
+    <string name="cd_create_project">Create new project</string>
+    <string name="cd_import_html">Import HTML or PHP file</string>
+    <string name="cd_run_app">Launch native app preview</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_delete_project">Delete project</string>
+    <string name="cd_share_file">Share exported package</string>
+    <string name="cd_download_file">Save exported package</string>
+    <string name="cd_toggle_language">Switch language between English and Bengali</string>
+    <string name="cd_toggle_theme">Toggle light or dark studio theme</string>
+    <string name="cd_pick_logo">Upload custom app logo</string>
+    <string name="cd_project_logo">Project app logo</string>
+    <string name="cd_add_asset">Add custom asset</string>
+    <string name="cd_rename_asset">Rename asset file</string>
+    <string name="cd_copy_asset_name">Copy asset path</string>
+    <string name="cd_delete_asset">Delete asset file</string>
+    <string name="cd_fullscreen_toggle">Toggle fullscreen immersive mode</string>
+    <string name="cd_pick_notif_logo">Choose notification logo</string>
+    <string name="cd_test_notification">Send test notification preview</string>
+    <string name="cd_toggle_secret_visibility">Toggle secret API key visibility</string>
+    <string name="cd_copy_api_endpoint">Copy live API endpoint</string>
+    <string name="cd_copy_api_secret">Copy secret API key</string>
+    <string name="cd_regenerate_api_keys">Regenerate API channel and secret keys</string>
+    <string name="cd_premium_plan">Open premium plan status and key activation</string>
+    <string name="cd_copy_telegram">Copy Telegram link</string>
+</resources>
