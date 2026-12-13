@@ -60,10 +60,103 @@ object AdminNotificationApi {
         )
     }
 
+    fun isFirebaseDatabaseEndpoint(rawUrl: String): Boolean {
+        val trimmed = rawUrl.trim()
+        if (!trimmed.startsWith("https://", ignoreCase = true)) return false
+        val host = runCatching { URI(trimmed).host?.lowercase(Locale.US)?.trim('.') }.getOrNull().orEmpty()
+        return host.endsWith(".firebaseio.com") || host.endsWith(".firebasedatabase.app")
+    }
+
+    fun resolveFirebaseJsonUrl(baseUrl: String, channelId: String): String {
+        val clean = baseUrl.trim()
+        if (clean.isEmpty()) return ""
+        val withoutQuery = clean.substringBefore('?')
+        val query = clean.substringAfter('?', "")
+        val resolvedPath = if (withoutQuery.endsWith(".json", ignoreCase = true)) {
+            withoutQuery
+        } else {
+            val trimmedSlash = withoutQuery.trimEnd('/')
+            val safeChannel = channelId.trim().ifBlank { "default" }
+            "$trimmedSlash/fsn_notifications/$safeChannel.json"
+        }
+        return if (query.isNotEmpty()) "$resolvedPath?$query" else resolvedPath
+    }
+
+    /**
+     * Parses any API code pasted by the user:
+     * - Firebase RTDB URL (`https://xxx.firebaseio.com` or `https://xxx.firebasedatabase.app`)
+     * - Firebase config snippet containing `databaseURL: "https://..."`
+     * - Faysal Native API Config JSON (`endpoint`, `channelId`, `apiSecret`)
+     * - Plain HTTPS API endpoint URL
+     */
+    fun applyPastedApiCodeToConfig(
+        config: CustomNotificationConfig,
+        rawInput: String
+    ): CustomNotificationConfig {
+        val trimmed = rawInput.trim()
+        val ensured = ensureCredentials(config)
+        if (trimmed.isEmpty()) {
+            return ensured.copy(adminDatabaseUrlOrCode = "")
+        }
+
+        var nextEndpoint = ensured.adminCustomEndpoint
+        var nextChannel = ensured.adminChannelId
+        var nextSecret = ensured.adminApiSecret
+
+        // 1. Try JSON object (Faysal API JSON or Firebase config JSON)
+        val parsedJson = runCatching { Json.parseToJsonElement(trimmed).jsonObject }.getOrNull()
+        if (parsedJson != null) {
+            val ep = parsedJson["endpoint"]?.jsonPrimitive?.contentOrNull
+                ?: parsedJson["pollUrl"]?.jsonPrimitive?.contentOrNull
+                ?: parsedJson["databaseURL"]?.jsonPrimitive?.contentOrNull
+                ?: parsedJson["databaseUrl"]?.jsonPrimitive?.contentOrNull
+            if (!ep.isNullOrBlank()) {
+                val base = ep.trim()
+                    .removeSuffix("/json?poll=1")
+                    .removeSuffix("/sse")
+                if (validateCustomEndpoint(base).isSuccess) {
+                    nextEndpoint = base
+                }
+            }
+            parsedJson["channelId"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                nextChannel = it
+            }
+            parsedJson["apiSecret"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                nextSecret = it
+            }
+        } else {
+            // 2. Regex extract databaseURL or any https:// URL from pasted JS/text snippet
+            val dbUrlMatch = Regex("""databaseURL\s*[:=]\s*["'](https://[^"'\s]+)["']""", RegexOption.IGNORE_CASE)
+                .find(trimmed)?.groupValues?.getOrNull(1)
+            val httpsMatch = dbUrlMatch ?: Regex("""https://[^\s"'<>`]+""").find(trimmed)?.value
+            if (!httpsMatch.isNullOrBlank() && validateCustomEndpoint(httpsMatch).isSuccess) {
+                nextEndpoint = httpsMatch.trim()
+            }
+            Regex("""channelId\s*[:=]\s*["']([^"'\s]+)["']""").find(trimmed)?.groupValues?.getOrNull(1)?.let {
+                if (it.isNotBlank()) nextChannel = it.trim()
+            }
+            Regex("""apiSecret\s*[:=]\s*["']([^"'\s]+)["']""").find(trimmed)?.groupValues?.getOrNull(1)?.let {
+                if (it.isNotBlank()) nextSecret = it.trim()
+            }
+        }
+
+        return ensured.copy(
+            adminChannelId = nextChannel,
+            adminApiSecret = nextSecret,
+            adminCustomEndpoint = nextEndpoint,
+            adminDatabaseUrlOrCode = trimmed
+        )
+    }
+
     fun resolveEndpoint(config: CustomNotificationConfig): String {
         val custom = config.adminCustomEndpoint.trim()
         if (custom.isNotEmpty() && validateCustomEndpoint(custom).isSuccess) {
-            return custom
+            return if (isFirebaseDatabaseEndpoint(custom)) {
+                val ch = config.adminChannelId.trim().ifBlank { "default" }
+                resolveFirebaseJsonUrl(custom, ch)
+            } else {
+                custom
+            }
         }
         val channel = config.adminChannelId.trim()
         return if (channel.isNotEmpty()) "$DEFAULT_RELAY_BASE/$channel" else ""
@@ -238,6 +331,15 @@ object AdminNotificationApi {
                 title = title,
                 body = body
             )
+            val isFirebase = isFirebaseDatabaseEndpoint(endpoint)
+            val outPayload = if (isFirebase) {
+                buildJsonObject {
+                    put("packet", packet)
+                    put("ts", System.currentTimeMillis())
+                }.toString()
+            } else {
+                packet
+            }
 
             val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
@@ -245,12 +347,15 @@ object AdminNotificationApi {
                 readTimeout = 10_000
                 doOutput = true
                 useCaches = false
-                setRequestProperty("Content-Type", "text/plain; charset=utf-8")
+                setRequestProperty(
+                    "Content-Type",
+                    if (isFirebase) "application/json; charset=utf-8" else "text/plain; charset=utf-8"
+                )
                 setRequestProperty("User-Agent", "FaysalNativeAdmin/2.0")
             }
             try {
                 conn.outputStream.use { out ->
-                    out.write(packet.toByteArray(Charsets.UTF_8))
+                    out.write(outPayload.toByteArray(Charsets.UTF_8))
                     out.flush()
                 }
                 val code = conn.responseCode
@@ -272,14 +377,16 @@ object AdminNotificationApi {
     fun generateRawApiConfigJson(config: CustomNotificationConfig): String {
         val ensured = ensureCredentials(config)
         val endpoint = resolveEndpoint(ensured)
+        val isFirebase = isFirebaseDatabaseEndpoint(endpoint)
         val obj = buildJsonObject {
-            put("protocol", "FSN1-SHA256-CTR-HMAC")
+            put("protocol", if (isFirebase) "FIREBASE-RTDB-FSN1" else "FSN1-SHA256-CTR-HMAC")
             put("channelId", ensured.adminChannelId)
             put("endpoint", endpoint)
             put("sseStreamUrl", if (endpoint.startsWith(DEFAULT_RELAY_BASE)) "$endpoint/sse" else endpoint)
             put("pollUrl", if (endpoint.startsWith(DEFAULT_RELAY_BASE)) "$endpoint/json?poll=1" else endpoint)
             put("apiSecret", ensured.adminApiSecret)
             put("pollSeconds", ensured.adminPollSeconds)
+            put("askConnectOnLaunch", ensured.adminAskConnectOnLaunch)
         }
         return prettyJson.encodeToString(JsonObject.serializer(), obj)
     }
@@ -291,6 +398,7 @@ object AdminNotificationApi {
     ): String {
         val ensured = ensureCredentials(config)
         val endpoint = resolveEndpoint(ensured)
+        val isFirebase = isFirebaseDatabaseEndpoint(endpoint)
         val sender = ensured.senderName.ifBlank { project.appName }
         val appTitleEsc = escapeHtml(project.appName)
         val endpointJs = quoteJsonString(endpoint)
@@ -332,7 +440,7 @@ object AdminNotificationApi {
 </head>
 <body>
   <div class="card">
-    <div class="badge">FSN1 HMAC-SHA256 ENCRYPTED API</div>
+    <div class="badge">${if (isFirebase) "FIREBASE DB + FSN1 ENCRYPTED API" else "FSN1 HMAC-SHA256 ENCRYPTED API"}</div>
     <h1>$heading</h1>
     <p>$sub</p>
     <label for="senderInput">Sender / App Name</label>
@@ -349,7 +457,8 @@ object AdminNotificationApi {
     const FSN_CONFIG = {
       endpoint: $endpointJs,
       apiSecret: $secretJs,
-      defaultSender: $senderJs
+      defaultSender: $senderJs,
+      isFirebase: $isFirebase
     };
     const senderEl = document.getElementById("senderInput");
     const titleEl = document.getElementById("titleInput");
@@ -376,8 +485,10 @@ object AdminNotificationApi {
         const packet = fsnEncryptAndSign(FSN_CONFIG.apiSecret, sender, title, body);
         const res = await fetch(FSN_CONFIG.endpoint, {
           method: "POST",
-          headers: { "Content-Type": "text/plain; charset=utf-8" },
-          body: packet
+          headers: {
+            "Content-Type": FSN_CONFIG.isFirebase ? "application/json; charset=utf-8" : "text/plain; charset=utf-8"
+          },
+          body: FSN_CONFIG.isFirebase ? JSON.stringify({ packet: packet, ts: Date.now() }) : packet
         });
         if (!res.ok) throw new Error("HTTP " + res.status);
         titleEl.value = "";
@@ -407,12 +518,14 @@ object AdminNotificationApi {
         val ensured = ensureCredentials(config)
         val endpoint = resolveEndpoint(ensured)
         val isNtfy = endpoint.startsWith(DEFAULT_RELAY_BASE, ignoreCase = true)
+        val isFirebase = isFirebaseDatabaseEndpoint(endpoint)
         val sseUrl = if (isNtfy) "$endpoint/sse" else ""
         val pollUrl = if (isNtfy) "$endpoint/json?poll=1" else endpoint
         val endpointJs = quoteJsonString(pollUrl)
         val sseUrlJs = quoteJsonString(sseUrl)
         val secretJs = quoteJsonString(ensured.adminApiSecret)
         val pollMs = ensured.adminPollSeconds.coerceIn(5, 300) * 1000L
+        val askOnLaunch = ensured.adminAskConnectOnLaunch
 
         return """
 <!-- Faysal Native Secure User Panel Notification Receiver (${escapeHtml(project.appName)}) -->
@@ -429,7 +542,9 @@ object AdminNotificationApi {
     sseUrl: $sseUrlJs,
     pollUrl: $endpointJs,
     apiSecret: $secretJs,
-    pollMs: $pollMs
+    pollMs: $pollMs,
+    isFirebase: $isFirebase,
+    askConnectOnLaunch: $askOnLaunch
   };
 
   ${embeddedPureJsCryptoEngine()}
@@ -463,21 +578,8 @@ object AdminNotificationApi {
     window.__fsnToastTimer = setTimeout(function () { box.style.display = "none"; }, 7000);
   }
 
-  function handleIncomingRaw(rawLine) {
-    if (!rawLine || typeof rawLine !== "string") return;
-    let candidate = rawLine.trim();
-    if (candidate.startsWith("data:")) candidate = candidate.slice(5).trim();
-    if (!candidate) return;
-    if (candidate.charAt(0) === "{") {
-      try {
-        const env = JSON.parse(candidate);
-        candidate = env.message || env.packet || env.data || "";
-      } catch (_) { return; }
-    }
-    if (!candidate || candidate.indexOf("FSN1.") !== 0) return;
-    const pkt = fsnVerifyAndDecrypt(candidate, FSN_USER_CFG.apiSecret);
+  function deliverPacketObject(pkt) {
     if (!pkt || !markSeen(pkt.id)) return;
-
     showInPageBanner(pkt.title || pkt.sender, pkt.body);
     if (window.HopeNative && typeof window.HopeNative.notifyWithId === "function") {
       window.HopeNative.notifyWithId(pkt.id, pkt.title || pkt.sender, pkt.body);
@@ -490,19 +592,67 @@ object AdminNotificationApi {
     window.dispatchEvent(new CustomEvent("faysalAdminNotification", { detail: pkt }));
   }
 
+  function handleCandidateValue(val) {
+    if (!val) return;
+    if (typeof val === "string") {
+      const s = val.trim();
+      if (s.indexOf("FSN1.") === 0) {
+        const pkt = fsnVerifyAndDecrypt(s, FSN_USER_CFG.apiSecret);
+        if (pkt) deliverPacketObject(pkt);
+      } else if (s.charAt(0) === "{") {
+        try { handleCandidateValue(JSON.parse(s)); } catch (_) {}
+      }
+      return;
+    }
+    if (typeof val === "object") {
+      const pktStr = val.message || val.packet || val.data || "";
+      if (typeof pktStr === "string" && pktStr.indexOf("FSN1.") === 0) {
+        const pkt = fsnVerifyAndDecrypt(pktStr, FSN_USER_CFG.apiSecret);
+        if (pkt) deliverPacketObject(pkt);
+        return;
+      }
+      if (val.title || val.body) {
+        const fbId = String(val.id || (val.ts || "") + "|" + (val.title || "") + "|" + (val.body || ""));
+        if (fbId && val.ts && (Date.now() - Number(val.ts) < 86400000)) {
+          deliverPacketObject({ id: fbId, ts: Number(val.ts), sender: val.sender || "", title: val.title || "", body: val.body || "" });
+        }
+        return;
+      }
+      Object.keys(val).forEach(function (k) { handleCandidateValue(val[k]); });
+    }
+  }
+
+  function handleIncomingRaw(rawLine) {
+    if (!rawLine || typeof rawLine !== "string") return;
+    let candidate = rawLine.trim();
+    if (candidate.startsWith("data:")) candidate = candidate.slice(5).trim();
+    if (!candidate) return;
+    handleCandidateValue(candidate);
+  }
+
   async function pollOnce() {
     if (!FSN_USER_CFG.pollUrl) return;
     try {
       const sep = FSN_USER_CFG.pollUrl.indexOf("?") >= 0 ? "&" : "?";
       const since = Math.floor(Date.now() / 1000) - 3600;
-      const res = await fetch(FSN_USER_CFG.pollUrl + (FSN_USER_CFG.sseUrl ? sep + "since=" + since : ""), { cache: "no-store" });
+      const target = FSN_USER_CFG.sseUrl ? (FSN_USER_CFG.pollUrl + sep + "since=" + since) : FSN_USER_CFG.pollUrl;
+      const res = await fetch(target, { cache: "no-store" });
       if (!res.ok) return;
       const text = await res.text();
+      if (text.trim().charAt(0) === "{") {
+        try {
+          handleCandidateValue(JSON.parse(text));
+          return;
+        } catch (_) {}
+      }
       text.split(/\r?\n/).forEach(handleIncomingRaw);
     } catch (_) {}
   }
 
+  let streamStarted = false;
   function startStream() {
+    if (streamStarted) return;
+    streamStarted = true;
     if (FSN_USER_CFG.sseUrl && typeof EventSource !== "undefined") {
       try {
         const since = Math.floor(Date.now() / 1000) - 300;
@@ -514,14 +664,166 @@ object AdminNotificationApi {
     pollOnce();
     setInterval(pollOnce, FSN_USER_CFG.pollMs);
   }
+
+  function bootWithDatabaseCheck() {
+    if (window.HopeNative && FSN_USER_CFG.askConnectOnLaunch) {
+      if (window.__fsnDbConnected === true) {
+        startStream();
+      } else {
+        window.addEventListener("faysalDatabaseConnected", function (ev) {
+          if (ev && ev.detail && ev.detail.connected) startStream();
+        });
+      }
+    } else {
+      startStream();
+    }
+  }
+
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", startStream);
+    document.addEventListener("DOMContentLoaded", bootWithDatabaseCheck);
   } else {
-    startStream();
+    bootWithDatabaseCheck();
   }
 })();
 </script>
         """.trimIndent()
+    }
+
+    private const val USER_INJECT_START = "<!-- FSN-USER-API-START -->"
+    private const val USER_INJECT_END = "<!-- FSN-USER-API-END -->"
+    private const val ADMIN_INJECT_START = "<!-- FSN-ADMIN-API-START -->"
+    private const val ADMIN_INJECT_END = "<!-- FSN-ADMIN-API-END -->"
+
+    fun injectIntoUserPanelHtml(
+        existingHtml: String,
+        project: AppProject,
+        config: CustomNotificationConfig,
+        customApiInput: String = "",
+        isBn: Boolean = true
+    ): String {
+        val mergedConfig = if (customApiInput.isNotBlank()) {
+            applyPastedApiCodeToConfig(config, customApiInput).copy(adminPushEnabled = true)
+        } else {
+            ensureCredentials(config).copy(adminPushEnabled = true)
+        }
+        val stripped = stripMarkerBlock(existingHtml, USER_INJECT_START, USER_INJECT_END)
+        val snippet = generateUserPanelHtmlSnippet(project, mergedConfig, isBn)
+        val block = "\n$USER_INJECT_START\n$snippet\n$USER_INJECT_END\n"
+        return insertBeforeClosingBodyOrAppend(stripped, block)
+    }
+
+    fun injectIntoAdminPanelHtml(
+        existingAdminHtml: String,
+        project: AppProject,
+        config: CustomNotificationConfig,
+        customApiInput: String = "",
+        isBn: Boolean = true
+    ): String {
+        val mergedConfig = if (customApiInput.isNotBlank()) {
+            applyPastedApiCodeToConfig(config, customApiInput).copy(adminPushEnabled = true)
+        } else {
+            ensureCredentials(config).copy(adminPushEnabled = true)
+        }
+        val endpoint = resolveEndpoint(mergedConfig)
+        val isFirebase = isFirebaseDatabaseEndpoint(endpoint)
+        val sender = mergedConfig.senderName.ifBlank { project.appName }
+        val endpointJs = quoteJsonString(endpoint)
+        val secretJs = quoteJsonString(mergedConfig.adminApiSecret)
+        val senderJs = quoteJsonString(sender)
+        val panelTitle = if (isBn) "অ্যাডমিন পুশ API সংযুক্ত" else "Admin Push API Connected"
+        val sendBtnText = if (isBn) "ইউজার অ্যাপে পাঠান" else "Send to Users"
+        val titleHint = if (isBn) "নোটিফিকেশন টাইটেল" else "Notification title"
+        val bodyHint = if (isBn) "মেসেজ লিখুন..." else "Message text..."
+
+        val widgetAndScript = """
+<div id="fsn-admin-dock" style="position:fixed;right:12px;bottom:12px;left:12px;max-width:420px;margin-left:auto;z-index:99999;background:#101824;color:#eef4fb;border:1px solid #00dfaa;border-radius:16px;padding:12px;box-shadow:0 12px 32px rgba(0,0,0,.5);font-family:system-ui,sans-serif;">
+  <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+    <strong style="font-size:13px;color:#00dfaa;">$panelTitle</strong>
+    <button type="button" onclick="var b=document.getElementById('fsn-admin-dock-body');b.style.display=b.style.display==='none'?'block':'none';" style="background:#1e293b;color:#eef4fb;border:0;border-radius:8px;padding:4px 9px;font-size:11px;cursor:pointer;">Toggle</button>
+  </div>
+  <div id="fsn-admin-dock-body">
+    <input id="fsn-adm-title" type="text" placeholder="${escapeHtml(titleHint)}" style="width:100%;box-sizing:border-box;background:#0b1119;color:#fff;border:1px solid #2b3a4f;border-radius:10px;padding:8px 10px;font-size:13px;margin-bottom:6px;" />
+    <textarea id="fsn-adm-msg" rows="2" placeholder="${escapeHtml(bodyHint)}" style="width:100%;box-sizing:border-box;background:#0b1119;color:#fff;border:1px solid #2b3a4f;border-radius:10px;padding:8px 10px;font-size:13px;margin-bottom:8px;"></textarea>
+    <div style="display:flex;align-items:center;gap:8px;">
+      <button id="fsn-adm-send-btn" type="button" style="flex:1;background:#00dfaa;color:#02261c;border:0;border-radius:10px;padding:9px 12px;font-weight:800;font-size:13px;cursor:pointer;">$sendBtnText</button>
+      <span id="fsn-adm-status" style="font-size:11px;color:#94a3b8;"></span>
+    </div>
+  </div>
+</div>
+<script>
+(function () {
+  const FSN_ADMIN_CFG = {
+    endpoint: $endpointJs,
+    apiSecret: $secretJs,
+    defaultSender: $senderJs,
+    isFirebase: $isFirebase
+  };
+  ${embeddedPureJsCryptoEngine()}
+  async function sendToUsers(title, body, sender) {
+    const packet = fsnEncryptAndSign(FSN_ADMIN_CFG.apiSecret, sender || FSN_ADMIN_CFG.defaultSender, title || FSN_ADMIN_CFG.defaultSender, body || "");
+    const res = await fetch(FSN_ADMIN_CFG.endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": FSN_ADMIN_CFG.isFirebase ? "application/json; charset=utf-8" : "text/plain; charset=utf-8"
+      },
+      body: FSN_ADMIN_CFG.isFirebase ? JSON.stringify({ packet: packet, ts: Date.now() }) : packet
+    });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    return true;
+  }
+  window.FaysalAdminPush = { send: sendToUsers, config: FSN_ADMIN_CFG };
+  const btn = document.getElementById("fsn-adm-send-btn");
+  const tEl = document.getElementById("fsn-adm-title");
+  const mEl = document.getElementById("fsn-adm-msg");
+  const sEl = document.getElementById("fsn-adm-status");
+  if (btn) {
+    btn.addEventListener("click", async function () {
+      const t = tEl.value.trim();
+      const m = mEl.value.trim();
+      if (!t && !m) { sEl.textContent = "Write message"; return; }
+      btn.disabled = true;
+      sEl.textContent = "Sending...";
+      try {
+        await sendToUsers(t, m);
+        tEl.value = "";
+        mEl.value = "";
+        sEl.textContent = "Sent!";
+        sEl.style.color = "#00dfaa";
+      } catch (e) {
+        sEl.textContent = "Error: " + (e && e.message ? e.message : "Failed");
+        sEl.style.color = "#ff7675";
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+})();
+</script>
+        """.trimIndent()
+
+        val baseHtml = existingAdminHtml.ifBlank {
+            "<!DOCTYPE html><html><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>${escapeHtml(project.appName)} Admin</title></head><body style=\"background:#0b1017;color:#eef4fb;font-family:system-ui,sans-serif;padding:18px;\"></body></html>"
+        }
+        val stripped = stripMarkerBlock(baseHtml, ADMIN_INJECT_START, ADMIN_INJECT_END)
+        val block = "\n$ADMIN_INJECT_START\n$widgetAndScript\n$ADMIN_INJECT_END\n"
+        return insertBeforeClosingBodyOrAppend(stripped, block)
+    }
+
+    private fun stripMarkerBlock(html: String, startMarker: String, endMarker: String): String {
+        val pattern = Regex(Regex.escape(startMarker) + """[\s\S]*?""" + Regex.escape(endMarker))
+        return html.replace(pattern, "").trimEnd()
+    }
+
+    private fun insertBeforeClosingBodyOrAppend(html: String, block: String): String {
+        val bodyClose = Regex("""</body\s*>""", RegexOption.IGNORE_CASE).find(html)
+        if (bodyClose != null) {
+            return html.substring(0, bodyClose.range.first) + block + html.substring(bodyClose.range.first)
+        }
+        val htmlClose = Regex("""</html\s*>""", RegexOption.IGNORE_CASE).find(html)
+        if (htmlClose != null) {
+            return html.substring(0, htmlClose.range.first) + block + html.substring(htmlClose.range.first)
+        }
+        return html + block
     }
 
     private fun embeddedPureJsCryptoEngine(): String = """

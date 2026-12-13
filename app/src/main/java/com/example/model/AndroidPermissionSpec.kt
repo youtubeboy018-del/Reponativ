@@ -7,7 +7,8 @@ enum class PermissionCategory(val labelEn: String, val labelBn: String) {
     AUDIO("Audio & Microphone", "অডিও ও মাইক্রোফোন"),
     NOTIFICATIONS("Notifications & Power", "নোটিফিকেশন ও পাওয়ার"),
     BLUETOOTH_HARDWARE("Bluetooth, NFC & Sensors", "ব্লুটুথ, এনএফসি ও সেন্সর"),
-    PERSONAL_DATA("Contacts & Calendar", "কন্টাক্ট ও ক্যালেন্ডার")
+    PERSONAL_DATA("Contacts & Calendar", "কন্টাক্ট ও ক্যালেন্ডার"),
+    MESSAGING("SMS & Messaging", "এসএমএস ও মেসেজিং")
 }
 
 enum class ProtectionLevel(val badgeEn: String, val badgeBn: String) {
@@ -387,6 +388,30 @@ object PermissionCatalog {
             category = PermissionCategory.PERSONAL_DATA,
             protectionLevel = ProtectionLevel.RUNTIME,
             bridgeHook = "HopeNative.getCalendarEvents()"
+        ),
+
+        // SMS & Messaging (Exported APK only)
+        AndroidPermissionSpec(
+            id = "READ_SMS",
+            manifestName = "android.permission.READ_SMS",
+            titleEn = "Read SMS Messages",
+            titleBn = "এসএমএস পড়ার অনুমতি (SMS Reader)",
+            descriptionEn = "Allows SMS Reader apps to read inbox SMS messages via HopeNative.readRecentSms(). Requires Play Console SMS declaration if published.",
+            descriptionBn = "এসএমএস রিডার অ্যাপে ইনবক্সের মেসেজ পড়া ও HopeNative.readRecentSms() চালানোর অনুমতি দেয়।",
+            category = PermissionCategory.MESSAGING,
+            protectionLevel = ProtectionLevel.PLAY_SENSITIVE,
+            bridgeHook = "HopeNative.readRecentSms(limit)"
+        ),
+        AndroidPermissionSpec(
+            id = "RECEIVE_SMS",
+            manifestName = "android.permission.RECEIVE_SMS",
+            titleEn = "Receive Incoming SMS",
+            titleBn = "নতুন এসএমএস গ্রহণ (OTP / Alert)",
+            descriptionEn = "Monitors incoming SMS/OTP alerts for verification or SMS reader apps. Requires Play Console declaration.",
+            descriptionBn = "নতুন আসা এসএমএস বা OTP শনাক্ত করার অনুমতি (প্লে-স্টোরে আলাদা অনুমোদন লাগে)।",
+            category = PermissionCategory.MESSAGING,
+            protectionLevel = ProtectionLevel.PLAY_SENSITIVE,
+            bridgeHook = "SMS_RECEIVED Receiver"
         )
     )
 

@@ -37,6 +37,8 @@ class StudioPreferences(private val context: Context) {
     private val premiumExpiresAtKey = longPreferencesKey("sub_expires_at_ms")
     private val freeProjectsCreatedKey = intPreferencesKey("sub_free_projects_created")
     private val freeExportsUsedKey = intPreferencesKey("sub_free_exports_used")
+    private val premiumProjectsUsedKey = intPreferencesKey("sub_premium_projects_used")
+    private val premiumExportsUsedKey = intPreferencesKey("sub_premium_exports_used")
     private val hasEverHadPremiumKey = booleanPreferencesKey("sub_had_premium")
     private val lastKnownTimeKey = longPreferencesKey("sub_last_known_time_ms")
     private val usedKeyDigestsKey = stringPreferencesKey("sub_used_key_digests")
@@ -121,6 +123,11 @@ class StudioPreferences(private val context: Context) {
         var savedState: SubscriptionState? = null
         context.studioDataStore.edit { prefs ->
             val current = parseSubscriptionState(prefs)
+            val effectiveNow = maxOf(nowMs, current.lastKnownTimeMs)
+            if (!current.canActivateNewPremiumCycle(effectiveNow)) {
+                outcome = PremiumActivationResult.AlreadyActiveInCycle
+                return@edit
+            }
             val existingDigests = prefs[usedKeyDigestsKey]
                 ?.split(',')
                 ?.filter { it.isNotBlank() }
@@ -129,11 +136,12 @@ class StudioPreferences(private val context: Context) {
                 outcome = PremiumActivationResult.KeyAlreadyUsed
                 return@edit
             }
-            val effectiveNow = maxOf(nowMs, current.lastKnownTimeMs)
             val expiresAt = effectiveNow + PremiumPlanManager.PREMIUM_DURATION_MS
             val updated = current.copy(
                 premiumActivatedAtMs = effectiveNow,
                 premiumExpiresAtMs = expiresAt,
+                premiumProjectsUsed = 0,
+                premiumExportsUsed = 0,
                 hasEverHadPremium = true,
                 lastKnownTimeMs = effectiveNow
             )
@@ -149,7 +157,7 @@ class StudioPreferences(private val context: Context) {
         return outcome
     }
 
-    suspend fun incrementFreeProjectsCreated(
+    suspend fun incrementProjectsCreated(
         newTotalProjects: Int,
         nowMs: Long = System.currentTimeMillis()
     ) {
@@ -157,13 +165,16 @@ class StudioPreferences(private val context: Context) {
         context.studioDataStore.edit { prefs ->
             val current = parseSubscriptionState(prefs)
             val effectiveNow = maxOf(nowMs, current.lastKnownTimeMs)
-            val updated = if (!current.isPremiumActive(effectiveNow)) {
+            val updated = if (current.isPremiumTimeActive(effectiveNow)) {
+                current.copy(
+                    premiumProjectsUsed = (current.premiumProjectsUsed + 1).coerceAtLeast(1),
+                    lastKnownTimeMs = effectiveNow
+                )
+            } else {
                 current.copy(
                     freeProjectsCreatedEver = maxOf(current.freeProjectsCreatedEver + 1, newTotalProjects),
                     lastKnownTimeMs = effectiveNow
                 )
-            } else {
-                current.copy(lastKnownTimeMs = effectiveNow)
             }
             writeSubscriptionState(prefs, updated)
             savedState = updated
@@ -174,18 +185,21 @@ class StudioPreferences(private val context: Context) {
         }
     }
 
-    suspend fun incrementFreeExportsUsed(nowMs: Long = System.currentTimeMillis()) {
+    suspend fun incrementExportsUsed(nowMs: Long = System.currentTimeMillis()) {
         var savedState: SubscriptionState? = null
         context.studioDataStore.edit { prefs ->
             val current = parseSubscriptionState(prefs)
             val effectiveNow = maxOf(nowMs, current.lastKnownTimeMs)
-            val updated = if (!current.isPremiumActive(effectiveNow)) {
+            val updated = if (current.isPremiumTimeActive(effectiveNow)) {
+                current.copy(
+                    premiumExportsUsed = (current.premiumExportsUsed + 1).coerceAtLeast(1),
+                    lastKnownTimeMs = effectiveNow
+                )
+            } else {
                 current.copy(
                     freeExportsUsed = (current.freeExportsUsed + 1).coerceAtLeast(1),
                     lastKnownTimeMs = effectiveNow
                 )
-            } else {
-                current.copy(lastKnownTimeMs = effectiveNow)
             }
             writeSubscriptionState(prefs, updated)
             savedState = updated
@@ -213,19 +227,29 @@ class StudioPreferences(private val context: Context) {
         val expires = prefs[premiumExpiresAtKey] ?: 0L
         val projectsEver = (prefs[freeProjectsCreatedKey] ?: 0).coerceAtLeast(0)
         val exports = (prefs[freeExportsUsedKey] ?: 0).coerceAtLeast(0)
+        val premProjects = (prefs[premiumProjectsUsedKey] ?: 0).coerceAtLeast(0)
+        val premExports = (prefs[premiumExportsUsedKey] ?: 0).coerceAtLeast(0)
         val hadPremium = prefs[hasEverHadPremiumKey] ?: false
         val lastClock = prefs[lastKnownTimeKey] ?: 0L
         val storedMac = prefs[subIntegrityMacKey].orEmpty()
 
         val hasData = activated != 0L || expires != 0L || projectsEver != 0 ||
-            exports != 0 || hadPremium || lastClock != 0L
+            exports != 0 || premProjects != 0 || premExports != 0 || hadPremium || lastClock != 0L
         if (!hasData) {
             return SubscriptionState()
         }
-        val expectedMac = computeIntegrityMac(activated, expires, projectsEver, exports, hadPremium, lastClock)
-        val valid = storedMac.isNotEmpty() && MessageDigest.isEqual(
-            storedMac.toByteArray(Charsets.UTF_8),
-            expectedMac.toByteArray(Charsets.UTF_8)
+        val expectedMac = computeIntegrityMac(activated, expires, projectsEver, exports, premProjects, premExports, hadPremium, lastClock)
+        val legacyMac = computeLegacyIntegrityMac(activated, expires, projectsEver, exports, hadPremium, lastClock)
+        val isLegacyMigrated = prefs[premiumProjectsUsedKey] == null && prefs[premiumExportsUsedKey] == null &&
+            storedMac.isNotEmpty() && MessageDigest.isEqual(
+                storedMac.toByteArray(Charsets.UTF_8),
+                legacyMac.toByteArray(Charsets.UTF_8)
+            )
+        val valid = isLegacyMigrated || (
+            storedMac.isNotEmpty() && MessageDigest.isEqual(
+                storedMac.toByteArray(Charsets.UTF_8),
+                expectedMac.toByteArray(Charsets.UTF_8)
+            )
         )
         return if (valid) {
             SubscriptionState(
@@ -233,6 +257,8 @@ class StudioPreferences(private val context: Context) {
                 premiumExpiresAtMs = expires,
                 freeProjectsCreatedEver = projectsEver,
                 freeExportsUsed = exports,
+                premiumProjectsUsed = premProjects,
+                premiumExportsUsed = premExports,
                 hasEverHadPremium = hadPremium,
                 lastKnownTimeMs = lastClock
             )
@@ -241,6 +267,8 @@ class StudioPreferences(private val context: Context) {
             SubscriptionState(
                 freeProjectsCreatedEver = projectsEver.coerceAtLeast(PremiumPlanManager.MAX_FREE_PROJECTS),
                 freeExportsUsed = exports.coerceAtLeast(PremiumPlanManager.MAX_FREE_EXPORTS),
+                premiumProjectsUsed = premProjects.coerceAtLeast(PremiumPlanManager.MAX_PREMIUM_PROJECTS),
+                premiumExportsUsed = premExports.coerceAtLeast(PremiumPlanManager.MAX_PREMIUM_EXPORTS),
                 hasEverHadPremium = hadPremium,
                 lastKnownTimeMs = System.currentTimeMillis()
             )
@@ -255,6 +283,8 @@ class StudioPreferences(private val context: Context) {
         prefs[premiumExpiresAtKey] = state.premiumExpiresAtMs
         prefs[freeProjectsCreatedKey] = state.freeProjectsCreatedEver
         prefs[freeExportsUsedKey] = state.freeExportsUsed
+        prefs[premiumProjectsUsedKey] = state.premiumProjectsUsed
+        prefs[premiumExportsUsedKey] = state.premiumExportsUsed
         prefs[hasEverHadPremiumKey] = state.hasEverHadPremium
         prefs[lastKnownTimeKey] = state.lastKnownTimeMs
         prefs[subIntegrityMacKey] = computeIntegrityMac(
@@ -262,12 +292,34 @@ class StudioPreferences(private val context: Context) {
             state.premiumExpiresAtMs,
             state.freeProjectsCreatedEver,
             state.freeExportsUsed,
+            state.premiumProjectsUsed,
+            state.premiumExportsUsed,
             state.hasEverHadPremium,
             state.lastKnownTimeMs
         )
     }
 
     private fun computeIntegrityMac(
+        activatedAtMs: Long,
+        expiresAtMs: Long,
+        freeProjectsCreatedEver: Int,
+        freeExportsUsed: Int,
+        premiumProjectsUsed: Int,
+        premiumExportsUsed: Int,
+        hasEverHadPremium: Boolean,
+        lastKnownTimeMs: Long
+    ): String {
+        val keySeed = "${context.packageName}|FaysalNativePlanSeal|2026".toByteArray(Charsets.UTF_8)
+        val payload = "$activatedAtMs|$expiresAtMs|$freeProjectsCreatedEver|$freeExportsUsed|$premiumProjectsUsed|$premiumExportsUsed|$hasEverHadPremium|$lastKnownTimeMs"
+            .toByteArray(Charsets.UTF_8)
+        val mac = Mac.getInstance("HmacSHA256").run {
+            init(SecretKeySpec(keySeed, "HmacSHA256"))
+            doFinal(payload)
+        }
+        return mac.joinToString("") { "%02x".format(Locale.US, it.toInt() and 0xFF) }.take(32)
+    }
+
+    private fun computeLegacyIntegrityMac(
         activatedAtMs: Long,
         expiresAtMs: Long,
         freeProjectsCreatedEver: Int,

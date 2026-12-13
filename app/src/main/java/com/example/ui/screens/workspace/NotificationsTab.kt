@@ -36,7 +36,9 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
@@ -45,9 +47,12 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -113,6 +118,7 @@ fun NotificationsTab(
     onSendAdminPush: (title: String, body: String, onDone: (Result<String>) -> Unit) -> Unit,
     onPickNotifLogo: (Uri) -> Unit,
     onClearNotifLogo: () -> Unit,
+    onInjectUserHtml: (String) -> Unit = {},
     onFeedback: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -147,6 +153,8 @@ fun NotificationsTab(
     var showAdminSecret by remember(project.id) { mutableStateOf(false) }
     var customEndpointDraft by remember(project.id) { mutableStateOf(config.adminCustomEndpoint) }
     var lastSavedEndpoint by remember(project.id) { mutableStateOf(config.adminCustomEndpoint) }
+    var pastedApiCodeDraft by remember(project.id) { mutableStateOf(config.adminDatabaseUrlOrCode) }
+    var userAdminHtmlDraft by remember(project.id) { mutableStateOf("") }
     var livePushTitleDraft by remember(project.id) { mutableStateOf("") }
     var livePushBodyDraft by remember(project.id) { mutableStateOf("") }
     var isSendingLive by remember(project.id) { mutableStateOf(false) }
@@ -155,6 +163,11 @@ fun NotificationsTab(
         if (config.adminCustomEndpoint != lastSavedEndpoint) {
             customEndpointDraft = config.adminCustomEndpoint
             lastSavedEndpoint = config.adminCustomEndpoint
+        }
+    }
+    LaunchedEffect(config.adminDatabaseUrlOrCode) {
+        if (config.adminDatabaseUrlOrCode.isNotEmpty() && pastedApiCodeDraft.isEmpty()) {
+            pastedApiCodeDraft = config.adminDatabaseUrlOrCode
         }
     }
     val customEndpointCheck = remember(customEndpointDraft) {
@@ -177,6 +190,45 @@ fun NotificationsTab(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) onPickNotifLogo(uri)
+    }
+
+    val adminHtmlOpenLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
+            }.onSuccess { loaded ->
+                if (loaded.isNotBlank()) {
+                    userAdminHtmlDraft = AdminNotificationApi.injectIntoAdminPanelHtml(
+                        existingAdminHtml = loaded,
+                        project = project,
+                        config = config,
+                        customApiInput = pastedApiCodeDraft,
+                        isBn = isBn
+                    )
+                    onFeedback(if (isBn) "অ্যাডমিন HTML আপলোড ও API কানেক্ট সম্পন্ন!" else "Admin HTML loaded & connected to API!")
+                }
+            }.onFailure {
+                onFeedback(if (isBn) "ফাইল পড়া যায়নি" else "Failed to read HTML file")
+            }
+        }
+    }
+
+    val adminHtmlSaveLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/html")
+    ) { uri ->
+        if (uri != null && userAdminHtmlDraft.isNotBlank()) {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(userAdminHtmlDraft.toByteArray(Charsets.UTF_8))
+                }
+            }.onSuccess {
+                onFeedback(if (isBn) "অ্যাডমিন HTML সেভ হয়েছে!" else "Connected Admin HTML saved!")
+            }.onFailure {
+                onFeedback(if (isBn) "সেভ করা যায়নি" else "Failed to save HTML file")
+            }
+        }
     }
 
     val notifPermLauncher = rememberLauncherForActivityResult(
@@ -558,7 +610,62 @@ fun NotificationsTab(
                                     }
                                 }
 
-                                // Optional Custom HTTPS Server URL
+                                // Startup Database / Firebase Yes/No Confirmation Switch
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Storage,
+                                            contentDescription = null,
+                                            tint = accent,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = if (isBn) "অ্যাপ চালুর সময় Firebase / ডাটাবেস জিজ্ঞাসা" else "Ask Firebase / Database Connect on Launch",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Text(
+                                                text = if (isBn) {
+                                                    "অ্যাপ ওপেন করলে Yes/No দেখাবে — Yes দিলে ডাটাবেস ও পুশ চালু হবে"
+                                                } else {
+                                                    "Shows a Yes/No popup at startup; database & push activate after Yes"
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                        Switch(
+                                            checked = config.adminAskConnectOnLaunch,
+                                            onCheckedChange = { ask ->
+                                                onUpdateConfig(config.copy(adminAskConnectOnLaunch = ask))
+                                                onFeedback(
+                                                    if (ask) {
+                                                        if (isBn) "লঞ্চের সময় ডাটাবেস কানেক্ট Yes/No চালু" else "Startup DB connect prompt enabled"
+                                                    } else {
+                                                        if (isBn) "লঞ্চে অটো-কানেক্ট চালু" else "Auto-connect on launch enabled"
+                                                    }
+                                                )
+                                            },
+                                            modifier = Modifier.testTag("admin_ask_connect_switch")
+                                        )
+                                    }
+                                }
+
+                                // Optional Custom HTTPS / Firebase URL
                                 OutlinedTextField(
                                     value = customEndpointDraft,
                                     onValueChange = { customEndpointDraft = it },
@@ -573,6 +680,82 @@ fun NotificationsTab(
                                         .fillMaxWidth()
                                         .testTag("admin_custom_endpoint_input")
                                 )
+
+                                // Paste Firebase URL / API Code / Config Snippet Box
+                                OutlinedTextField(
+                                    value = pastedApiCodeDraft,
+                                    onValueChange = { pastedApiCodeDraft = it },
+                                    label = {
+                                        Text(
+                                            if (isBn) "Firebase কনফিগ বা API কোড পেস্ট করুন (ঐচ্ছিক)" else "Paste Firebase Config or API Code (Optional)"
+                                        )
+                                    },
+                                    placeholder = {
+                                        Text(
+                                            if (isBn) "https://your-db.firebaseio.com বা API JSON কোড পেস্ট করে Apply চাপুন" else "Paste Firebase databaseURL or API JSON snippet & tap Apply"
+                                        )
+                                    },
+                                    minLines = 2,
+                                    maxLines = 4,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("admin_api_code_paste_input")
+                                )
+
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            val updated = AdminNotificationApi.applyPastedApiCodeToConfig(config, pastedApiCodeDraft)
+                                                .copy(adminPushEnabled = true)
+                                            onUpdateConfig(updated)
+                                            customEndpointDraft = updated.adminCustomEndpoint
+                                            lastSavedEndpoint = updated.adminCustomEndpoint
+                                            onFeedback(if (isBn) "API কোড / Firebase URL সেট হয়েছে!" else "API code / Firebase URL applied!")
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("admin_apply_api_code_button")
+                                    ) {
+                                        Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(17.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(if (isBn) "API কোড সেট করুন" else "Apply API Code", maxLines = 1)
+                                    }
+
+                                    Button(
+                                        onClick = {
+                                            val synced = if (pastedApiCodeDraft.isNotBlank()) {
+                                                AdminNotificationApi.applyPastedApiCodeToConfig(config, pastedApiCodeDraft)
+                                                    .copy(adminPushEnabled = true)
+                                            } else {
+                                                ensuredAdmin.copy(adminPushEnabled = true)
+                                            }
+                                            onUpdateConfig(synced)
+                                            val injected = AdminNotificationApi.injectIntoUserPanelHtml(
+                                                existingHtml = project.htmlContent,
+                                                project = project,
+                                                config = synced,
+                                                customApiInput = pastedApiCodeDraft,
+                                                isBn = isBn
+                                            )
+                                            onInjectUserHtml(injected)
+                                            onFeedback(
+                                                if (isBn) "আপনার ইউজার HTML-এ পুশ নোটিফিকেশন API যুক্ত হয়েছে!" else "Push notification API added to your User HTML!"
+                                            )
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("admin_inject_user_html_button")
+                                    ) {
+                                        Icon(Icons.Filled.AutoFixHigh, contentDescription = null, modifier = Modifier.size(17.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(if (isBn) "ইউজার HTML-এ বসান" else "Add to User HTML", maxLines = 1)
+                                    }
+                                }
 
                                 // Auto built-in receiver info
                                 Surface(
@@ -646,6 +829,119 @@ fun NotificationsTab(
                                         Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(17.dp))
                                         Spacer(Modifier.width(6.dp))
                                         Text(strings.notifAdminCopyJsonBtn, maxLines = 1)
+                                    }
+                                }
+
+                                // Connect User's Own Admin Panel HTML File / Snippet
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = if (isBn) "আপনার নিজের অ্যাডমিন প্যানেল HTML কানেক্ট করুন" else "Connect Your Own Admin Panel HTML",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = accent
+                                        )
+                                        Text(
+                                            text = if (isBn) {
+                                                "অ্যাডমিন প্যানেল HTML আপলোড বা পেস্ট করলে ডাটাবেস/API অটো যুক্ত হবে—ওখান থেকে ডাটা বা নোটিফিকেশন দিলে ইউজার অ্যাপে চলে যাবে।"
+                                            } else {
+                                                "Upload or paste your Admin Panel HTML to auto-connect the encrypted push & database broadcast widget."
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    adminHtmlOpenLauncher.launch(arrayOf("text/html", "text/plain", "*/*"))
+                                                },
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(48.dp)
+                                                    .testTag("admin_upload_admin_html_button")
+                                            ) {
+                                                Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(17.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(if (isBn) "HTML আপলোড" else "Upload HTML", maxLines = 1)
+                                            }
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    userAdminHtmlDraft = AdminNotificationApi.injectIntoAdminPanelHtml(
+                                                        existingAdminHtml = userAdminHtmlDraft,
+                                                        project = project,
+                                                        config = ensuredAdmin,
+                                                        customApiInput = pastedApiCodeDraft,
+                                                        isBn = isBn
+                                                    )
+                                                    onFeedback(if (isBn) "অ্যাডমিন HTML-এ API কানেক্ট হয়েছে!" else "Admin HTML connected to API!")
+                                                },
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(48.dp)
+                                                    .testTag("admin_inject_admin_html_button")
+                                            ) {
+                                                Icon(Icons.Filled.AutoFixHigh, contentDescription = null, modifier = Modifier.size(17.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(if (isBn) "API কানেক্ট" else "Connect API", maxLines = 1)
+                                            }
+                                        }
+                                        OutlinedTextField(
+                                            value = userAdminHtmlDraft,
+                                            onValueChange = { userAdminHtmlDraft = it },
+                                            label = { Text(if (isBn) "অ্যাডমিন প্যানেল HTML কোড" else "Admin Panel HTML Code") },
+                                            placeholder = { Text(if (isBn) "আপনার অ্যাডমিন HTML কোড এখানে পেস্ট বা আপলোড করুন..." else "Paste or upload your Admin Panel HTML here...") },
+                                            minLines = 2,
+                                            maxLines = 4,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("admin_html_connector_input")
+                                        )
+                                        AnimatedVisibility(visible = userAdminHtmlDraft.isNotBlank()) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        clipboardManager.setText(AnnotatedString(userAdminHtmlDraft))
+                                                        onFeedback(if (isBn) "কানেক্টেড অ্যাডমিন HTML কপি হয়েছে!" else "Connected Admin HTML copied!")
+                                                    },
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .height(48.dp)
+                                                        .testTag("admin_copy_connected_html_button")
+                                                ) {
+                                                    Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(17.dp))
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text(if (isBn) "কপি HTML" else "Copy HTML", maxLines = 1)
+                                                }
+                                                Button(
+                                                    onClick = {
+                                                        adminHtmlSaveLauncher.launch("${project.appName.replace(" ", "_")}_admin_connected.html")
+                                                    },
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .height(48.dp)
+                                                        .testTag("admin_save_connected_html_button")
+                                                ) {
+                                                    Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(17.dp))
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text(if (isBn) "সেভ .html" else "Save .html", maxLines = 1)
+                                                }
+                                            }
+                                        }
                                     }
                                 }
 

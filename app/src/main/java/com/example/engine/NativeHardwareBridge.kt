@@ -134,7 +134,9 @@ object NativeHardwareBridge {
 class HopeNativeJsBridge(
     private val context: Context,
     private val enabledPermissions: Set<String>,
-    private val onFeedback: (String) -> Unit
+    private val onFeedback: (String) -> Unit,
+    private val dbConnectedProvider: () -> Boolean = { true },
+    private val onRequestDbConnect: () -> Unit = {}
 ) {
     @JavascriptInterface
     fun vibrate(ms: Long) {
@@ -172,6 +174,25 @@ class HopeNativeJsBridge(
             NativeHardwareBridge.getCoarseLocationSummary(context)
         } else {
             "Location permission disabled in project"
+        }
+    }
+
+    @JavascriptInterface
+    fun isDatabaseConnected(): Boolean = dbConnectedProvider()
+
+    @JavascriptInterface
+    fun connectDatabase(): Boolean {
+        onRequestDbConnect()
+        return true
+    }
+
+    @JavascriptInterface
+    fun readRecentSms(@Suppress("UNUSED_PARAMETER") limit: Int): String {
+        return if ("READ_SMS" in enabledPermissions) {
+            "[]"
+        } else {
+            onFeedback("Enable READ_SMS in Permissions tab for exported APK")
+            "[]"
         }
     }
 }

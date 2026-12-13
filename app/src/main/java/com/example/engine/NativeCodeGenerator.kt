@@ -339,6 +339,7 @@ object SecurityShield {
             project.notificationConfig.messages.isNotEmpty()
         val hasAdminPush = project.notificationConfig.adminPushEnabled &&
             project.notificationConfig.adminApiSecret.isNotBlank()
+        val askDbOnLaunch = hasAdminPush && project.notificationConfig.adminAskConnectOnLaunch
         val effectivePermIds = buildSet {
             addAll(project.enabledPermissions)
             if (hasCustomNotifs || hasAdminPush) {
@@ -375,12 +376,21 @@ object SecurityShield {
             """"https://faysalnative.local/index.html""""
         }
 
+        val startAdminLine = when {
+            hasAdminPush && askDbOnLaunch ->
+                "if (dbConnected) NativeAdminPushManager.start(ctx, wv)"
+            hasAdminPush ->
+                "NativeAdminPushManager.start(ctx, wv)"
+            else -> ""
+        }
+
         val composeBody = """
             AndroidView(
                 modifier = Modifier.fillMaxSize().padding(innerPadding),
                 factory = { ctx ->
                     WebView(ctx).apply {
                         val wv = this
+                        activeWebView = wv
                         android.webkit.CookieManager.getInstance().apply {
                             setAcceptCookie(true)
                             setAcceptThirdPartyCookies(wv, true)
@@ -396,8 +406,17 @@ object SecurityShield {
                         settings.mediaPlaybackRequiresUserGesture = false
                         settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                         settings.setSupportZoom(false)
+                        addJavascriptInterface(AppBridge(wv), "HopeNative")
                         webChromeClient = android.webkit.WebChromeClient()
                         webViewClient = object : android.webkit.WebViewClient() {
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                super.onPageFinished(view, url)
+                                view?.evaluateJavascript(
+                                    "(function(){window.__fsnDbConnected=${'$'}dbConnected;window.dispatchEvent(new CustomEvent('faysalDatabaseConnected',{detail:{connected:${'$'}dbConnected}}));})();",
+                                    null
+                                )
+                            }
+
                             override fun shouldInterceptRequest(
                                 view: WebView?,
                                 request: android.webkit.WebResourceRequest?
@@ -443,7 +462,7 @@ object SecurityShield {
                                 return android.webkit.WebResourceResponse(mime, "UTF-8", bytes.inputStream())
                             }
                         }
-                        ${if (hasAdminPush) "NativeAdminPushManager.start(ctx, wv)" else ""}
+                        $startAdminLine
                         loadUrl($initialTargetUrl)
                     }
                 }
@@ -453,7 +472,10 @@ object SecurityShield {
         return """
 package ${project.packageName}
 
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
+import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -461,7 +483,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -471,11 +492,62 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import org.json.JSONArray
+import org.json.JSONObject
 import ${project.packageName}.security.SecurityShield
 
 class MainActivity : ComponentActivity() {
 
     private val declaredRuntimePermissions = $permArrayLiteral
+    private var activeWebView: WebView? = null
+    private var dbConnected: Boolean = ${!askDbOnLaunch}
+
+    inner class AppBridge(private val wv: WebView) {
+        @JavascriptInterface
+        fun isDatabaseConnected(): Boolean = dbConnected
+
+        @JavascriptInterface
+        fun connectDatabase(): Boolean {
+            dbConnected = true
+            ${if (hasAdminPush) "runOnUiThread { NativeAdminPushManager.start(this@MainActivity, wv) }" else ""}
+            runOnUiThread {
+                wv.evaluateJavascript(
+                    "(function(){window.__fsnDbConnected=true;window.dispatchEvent(new CustomEvent('faysalDatabaseConnected',{detail:{connected:true}}));})();",
+                    null
+                )
+            }
+            return true
+        }
+
+        @JavascriptInterface
+        fun readRecentSms(limit: Int): String {
+            if (checkSelfPermission("android.permission.READ_SMS") != PackageManager.PERMISSION_GRANTED) {
+                return "[]"
+            }
+            val cap = limit.coerceIn(1, 50)
+            val arr = JSONArray()
+            runCatching {
+                contentResolver.query(
+                    Uri.parse("content://sms/inbox"),
+                    arrayOf("address", "body", "date"),
+                    null,
+                    null,
+                    "date DESC"
+                )?.use { cur ->
+                    var count = 0
+                    while (cur.moveToNext() && count < cap) {
+                        val obj = JSONObject()
+                        obj.put("address", cur.getString(0) ?: "")
+                        obj.put("body", cur.getString(1) ?: "")
+                        obj.put("date", cur.getLong(2))
+                        arr.put(obj)
+                        count++
+                    }
+                }
+            }
+            return arr.toString()
+        }
+    }
 
     @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -496,6 +568,7 @@ class MainActivity : ComponentActivity() {
             val scheme = darkColorScheme(primary = Color($accentHex))
             MaterialTheme(colorScheme = scheme) {
                 var statusMsg by remember { mutableStateOf("") }
+                var showDbPrompt by remember { mutableStateOf($askDbOnLaunch) }
                 val permissionLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.RequestMultiplePermissions()
                 ) { results ->
@@ -537,6 +610,39 @@ class MainActivity : ComponentActivity() {
                     }
                 ) { innerPadding ->
 $composeBody
+                }
+
+                if (showDbPrompt) {
+                    AlertDialog(
+                        onDismissRequest = { showDbPrompt = false },
+                        title = { Text("Firebase / Database Connection") },
+                        text = { Text("Connect to live Firebase / Database and enable push notifications now?") },
+                        confirmButton = {
+                            Button(onClick = {
+                                dbConnected = true
+                                showDbPrompt = false
+                                ${if (hasAdminPush) "activeWebView?.let { wv -> NativeAdminPushManager.start(this@MainActivity, wv) }" else ""}
+                                activeWebView?.evaluateJavascript(
+                                    "(function(){window.__fsnDbConnected=true;window.dispatchEvent(new CustomEvent('faysalDatabaseConnected',{detail:{connected:true}}));})();",
+                                    null
+                                )
+                            }) {
+                                Text("Yes")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = {
+                                dbConnected = false
+                                showDbPrompt = false
+                                activeWebView?.evaluateJavascript(
+                                    "(function(){window.__fsnDbConnected=false;window.dispatchEvent(new CustomEvent('faysalDatabaseConnected',{detail:{connected:false}}));})();",
+                                    null
+                                )
+                            }) {
+                                Text("No")
+                            }
+                        }
+                    )
                 }
             }
         }
@@ -808,7 +914,20 @@ object NativeAdminPushManager {
             }
             try {
                 if (conn.responseCode in 200..299) {
-                    conn.inputStream.bufferedReader().readLines().forEach { handleLine(ctx, webView, it) }
+                    val bodyText = conn.inputStream.bufferedReader().readText()
+                    val trimmed = bodyText.trim()
+                    if (trimmed.startsWith("{") && (ENDPOINT.contains(".firebaseio.com") || ENDPOINT.contains(".firebasedatabase.app"))) {
+                        val obj = runCatching { JSONObject(trimmed) }.getOrNull()
+                        if (obj != null) {
+                            val keys = obj.keys()
+                            while (keys.hasNext()) {
+                                val v = obj.opt(keys.next())
+                                if (v != null) handleLine(ctx, webView, v.toString())
+                            }
+                            return@runCatching
+                        }
+                    }
+                    bodyText.lines().forEach { handleLine(ctx, webView, it) }
                 }
             } finally {
                 conn.disconnect()
@@ -818,10 +937,48 @@ object NativeAdminPushManager {
 
     private fun handleLine(ctx: Context, webView: WebView?, raw: String) {
         var c = raw.trim()
+        if (c.isEmpty() || c == "null") return
         if (c.startsWith("data:")) c = c.substring(5).trim()
         if (c.startsWith("{")) {
             val env = runCatching { JSONObject(c) }.getOrNull() ?: return
-            c = env.optString("message", env.optString("packet", env.optString("data", "")))
+            val directPkt = env.optString("message", env.optString("packet", env.optString("data", "")))
+            if (directPkt.startsWith("FSN1.")) {
+                c = directPkt
+            } else {
+                val fbTitle = env.optString("title", "")
+                val fbBody = env.optString("body", env.optString("text", ""))
+                val fbTs = env.optLong("ts", System.currentTimeMillis())
+                if ((fbTitle.isNotBlank() || fbBody.isNotBlank()) && kotlin.math.abs(System.currentTimeMillis() - fbTs) < 86_400_000L) {
+                    val fbId = env.optString("id", "${'$'}fbTs|${'$'}fbTitle|${'$'}fbBody")
+                    if (fbId.isNotBlank() && markNewId(ctx, fbId)) {
+                        val sender = env.optString("sender", DEFAULT_SENDER).ifBlank { DEFAULT_SENDER }
+                        val finalTitle = fbTitle.ifBlank { sender }
+                        showSystemNotification(ctx, sender, finalTitle, fbBody)
+                        webView?.post {
+                            val payload = JSONObject().apply {
+                                put("id", fbId)
+                                put("sender", sender)
+                                put("title", finalTitle)
+                                put("body", fbBody)
+                                put("ts", fbTs)
+                            }.toString()
+                            webView.evaluateJavascript(
+                                "(function(){var p=${'$'}payload;window.dispatchEvent(new CustomEvent('faysalAdminNotification',{detail:p}));})();",
+                                null
+                            )
+                        }
+                    }
+                    return
+                }
+                val keys = env.keys()
+                while (keys.hasNext()) {
+                    val v = env.opt(keys.next())
+                    if (v != null && (v is JSONObject || (v is String && (v.startsWith("FSN1.") || v.startsWith("{"))))) {
+                        handleLine(ctx, webView, v.toString())
+                    }
+                }
+                return
+            }
         }
         if (!c.startsWith("FSN1.")) return
         val pkt = verifyAndDecrypt(c) ?: return

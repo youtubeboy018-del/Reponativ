@@ -33,6 +33,8 @@ import java.net.URLDecoder
 fun NativePreviewSurface(
     project: AppProject,
     @Suppress("UNUSED_PARAMETER") engineOverride: RenderEngineMode? = null,
+    dbConnected: Boolean = true,
+    onDbConnectRequested: () -> Unit = {},
     onActionFeedback: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -61,6 +63,8 @@ fun NativePreviewSurface(
         liveWebsiteUrl = liveUrl,
         customAssets = project.customAssets,
         enabledPermissions = project.enabledPermissions,
+        dbConnected = dbConnected,
+        onDbConnectRequested = onDbConnectRequested,
         onFeedback = onActionFeedback,
         modifier = modifier
     )
@@ -73,6 +77,8 @@ private fun HybridBridgeWebView(
     liveWebsiteUrl: String?,
     customAssets: List<com.example.model.CustomAssetItem>,
     enabledPermissions: Set<String>,
+    dbConnected: Boolean,
+    onDbConnectRequested: () -> Unit,
     onFeedback: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -88,6 +94,7 @@ private fun HybridBridgeWebView(
     }
     val latestAssets by rememberUpdatedState(assetsByName)
     val latestHtml by rememberUpdatedState(htmlContent)
+    val latestDbConnected by rememberUpdatedState(dbConnected)
     val renderKey = remember(htmlContent, liveWebsiteUrl, customAssets) {
         "${liveWebsiteUrl ?: "local"}_${htmlContent.hashCode()}_${customAssets.joinToString(",") { "${it.id}:${it.fileName}" }}"
     }
@@ -127,8 +134,9 @@ private fun HybridBridgeWebView(
                 webViewClient = object : WebViewClient() {
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
+                        val connectedNow = latestDbConnected
                         view?.evaluateJavascript(
-                            "(function(){var vp=document.querySelector('meta[name=viewport]');if(!vp){vp=document.createElement('meta');vp.name='viewport';vp.content='width=device-width,initial-scale=1.0,viewport-fit=cover';(document.head||document.documentElement).appendChild(vp);}})();",
+                            "(function(){var vp=document.querySelector('meta[name=viewport]');if(!vp){vp=document.createElement('meta');vp.name='viewport';vp.content='width=device-width,initial-scale=1.0,viewport-fit=cover';(document.head||document.documentElement).appendChild(vp);}window.__fsnDbConnected=$connectedNow;window.dispatchEvent(new CustomEvent('faysalDatabaseConnected',{detail:{connected:$connectedNow}}));})();",
                             null
                         )
                     }
@@ -217,7 +225,13 @@ private fun HybridBridgeWebView(
                     }
                 }
                 addJavascriptInterface(
-                    HopeNativeJsBridge(context, enabledPermissions, onFeedback),
+                    HopeNativeJsBridge(
+                        context = context,
+                        enabledPermissions = enabledPermissions,
+                        onFeedback = onFeedback,
+                        dbConnectedProvider = { latestDbConnected },
+                        onRequestDbConnect = onDbConnectRequested
+                    ),
                     "HopeNative"
                 )
                 tag = renderKey
@@ -228,6 +242,11 @@ private fun HybridBridgeWebView(
             if (webView.tag != renderKey) {
                 webView.tag = renderKey
                 webView.loadUrl(targetUrl)
+            } else {
+                webView.evaluateJavascript(
+                    "(function(){if(window.__fsnDbConnected!==$latestDbConnected){window.__fsnDbConnected=$latestDbConnected;window.dispatchEvent(new CustomEvent('faysalDatabaseConnected',{detail:{connected:$latestDbConnected}}));}})();",
+                    null
+                )
             }
         }
     )

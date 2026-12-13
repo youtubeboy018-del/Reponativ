@@ -81,6 +81,8 @@ object DeviceQuotaGuard {
             put("pe", state.premiumExpiresAtMs)
             put("fp", state.freeProjectsCreatedEver)
             put("fe", state.freeExportsUsed)
+            put("ppu", state.premiumProjectsUsed)
+            put("peu", state.premiumExportsUsed)
             put("hp", state.hasEverHadPremium)
             put("lk", state.lastKnownTimeMs)
         }.toString()
@@ -127,6 +129,8 @@ object DeviceQuotaGuard {
             premiumExpiresAtMs = json["pe"]?.jsonPrimitive?.longOrNull ?: 0L,
             freeProjectsCreatedEver = (json["fp"]?.jsonPrimitive?.intOrNull ?: 0).coerceAtLeast(0),
             freeExportsUsed = (json["fe"]?.jsonPrimitive?.intOrNull ?: 0).coerceAtLeast(0),
+            premiumProjectsUsed = (json["ppu"]?.jsonPrimitive?.intOrNull ?: 0).coerceAtLeast(0),
+            premiumExportsUsed = (json["peu"]?.jsonPrimitive?.intOrNull ?: 0).coerceAtLeast(0),
             hasEverHadPremium = json["hp"]?.jsonPrimitive?.booleanOrNull ?: false,
             lastKnownTimeMs = json["lk"]?.jsonPrimitive?.longOrNull ?: 0L
         )

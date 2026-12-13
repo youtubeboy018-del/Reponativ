@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.PermMedia
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Vibration
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -57,6 +58,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -102,6 +104,9 @@ fun RunnerScreen(
     var showPermissionsSheet by remember { mutableStateOf(false) }
     var permissionRefreshNonce by remember { mutableIntStateOf(0) }
     var pickedMediaLabel by remember { mutableStateOf<String?>(null) }
+    val askDbOnLaunch = project?.notificationConfig?.let { it.adminPushEnabled && it.adminAskConnectOnLaunch } == true
+    var showDbPrompt by remember(project?.id, askDbOnLaunch) { mutableStateOf(askDbOnLaunch) }
+    var dbConnected by remember(project?.id, askDbOnLaunch) { mutableStateOf(!askDbOnLaunch) }
 
     fun showMsg(msg: String) {
         scope.launch {
@@ -269,11 +274,56 @@ fun RunnerScreen(
             ) {
                 NativePreviewSurface(
                     project = project,
+                    dbConnected = dbConnected,
+                    onDbConnectRequested = { dbConnected = true },
                     onActionFeedback = ::showMsg,
                     modifier = Modifier.fillMaxSize()
                 )
             }
         }
+    }
+
+    if (showDbPrompt && project != null) {
+        val isBn = language == AppLanguage.BN
+        AlertDialog(
+            onDismissRequest = { showDbPrompt = false },
+            title = {
+                Text(if (isBn) "Firebase / ডাটাবেস কানেকশন" else "Firebase / Database Connection")
+            },
+            text = {
+                Text(
+                    if (isBn) {
+                        "অ্যাপটি কি আপনার Firebase / ডাটাবেস এবং লাইভ নোটিফিকেশনের সাথে কানেক্ট করবে?"
+                    } else {
+                        "Connect this app to live Firebase / Database & push notifications now?"
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        dbConnected = true
+                        showDbPrompt = false
+                        showMsg(if (isBn) "ডাটাবেস ও পুশ সিস্টেম চালু হয়েছে!" else "Database & push system connected!")
+                    },
+                    modifier = Modifier.testTag("runner_db_connect_yes_button")
+                ) {
+                    Text(if (isBn) "হ্যাঁ (Yes)" else "Yes")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        dbConnected = false
+                        showDbPrompt = false
+                        showMsg(if (isBn) "অফলাইন মোডে চালু হয়েছে" else "Running without live database")
+                    },
+                    modifier = Modifier.testTag("runner_db_connect_no_button")
+                ) {
+                    Text(if (isBn) "না (No)" else "No")
+                }
+            }
+        )
     }
 
     if (showPermissionsSheet && project != null) {

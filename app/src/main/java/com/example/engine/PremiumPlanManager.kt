@@ -10,24 +10,42 @@ data class SubscriptionState(
     val premiumExpiresAtMs: Long = 0L,
     val freeProjectsCreatedEver: Int = 0,
     val freeExportsUsed: Int = 0,
+    val premiumProjectsUsed: Int = 0,
+    val premiumExportsUsed: Int = 0,
     val hasEverHadPremium: Boolean = false,
     val lastKnownTimeMs: Long = 0L
 ) {
-    fun isPremiumActive(nowMs: Long = System.currentTimeMillis()): Boolean {
+    fun isPremiumTimeActive(nowMs: Long = System.currentTimeMillis()): Boolean {
         val effectiveNow = maxOf(nowMs, lastKnownTimeMs)
         return premiumExpiresAtMs > 0L &&
             effectiveNow < premiumExpiresAtMs &&
             effectiveNow >= premiumActivatedAtMs - 60_000L
     }
 
+    fun isPremiumQuotaExhausted(): Boolean =
+        premiumProjectsUsed >= PremiumPlanManager.MAX_PREMIUM_PROJECTS ||
+            premiumExportsUsed >= PremiumPlanManager.MAX_PREMIUM_EXPORTS
+
+    fun isPremiumActive(nowMs: Long = System.currentTimeMillis()): Boolean =
+        isPremiumTimeActive(nowMs) && !isPremiumQuotaExhausted()
+
     fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean =
-        hasEverHadPremium && !isPremiumActive(nowMs)
+        hasEverHadPremium && !isPremiumTimeActive(nowMs)
+
+    fun canActivateNewPremiumCycle(nowMs: Long = System.currentTimeMillis()): Boolean =
+        !isPremiumActive(nowMs)
 
     fun remainingMillis(nowMs: Long = System.currentTimeMillis()): Long {
-        if (!isPremiumActive(nowMs)) return 0L
+        if (!isPremiumTimeActive(nowMs)) return 0L
         val effectiveNow = maxOf(nowMs, lastKnownTimeMs)
         return (premiumExpiresAtMs - effectiveNow).coerceAtLeast(0L)
     }
+
+    fun remainingProjectsOnPremium(): Int =
+        (PremiumPlanManager.MAX_PREMIUM_PROJECTS - premiumProjectsUsed).coerceAtLeast(0)
+
+    fun remainingExportsOnPremium(): Int =
+        (PremiumPlanManager.MAX_PREMIUM_EXPORTS - premiumExportsUsed).coerceAtLeast(0)
 
     fun effectiveFreeProjectsUsed(currentProjectCount: Int): Int =
         maxOf(currentProjectCount, freeProjectsCreatedEver)
@@ -46,25 +64,47 @@ data class SubscriptionState(
         currentProjectCount: Int,
         nowMs: Long = System.currentTimeMillis()
     ): Boolean {
-        if (isPremiumActive(nowMs)) return true
+        if (isPremiumTimeActive(nowMs)) {
+            return premiumProjectsUsed < PremiumPlanManager.MAX_PREMIUM_PROJECTS
+        }
         if (hasEverHadPremium) return false
         return effectiveFreeProjectsUsed(currentProjectCount) < PremiumPlanManager.MAX_FREE_PROJECTS
     }
 
     fun canExportBuild(nowMs: Long = System.currentTimeMillis()): Boolean {
-        if (isPremiumActive(nowMs)) return true
+        if (isPremiumTimeActive(nowMs)) {
+            return premiumExportsUsed < PremiumPlanManager.MAX_PREMIUM_EXPORTS
+        }
         if (hasEverHadPremium) return false
         return freeExportsUsed < PremiumPlanManager.MAX_FREE_EXPORTS
     }
 
     fun mergeWith(other: SubscriptionState): SubscriptionState {
-        val preferOtherPremium = other.premiumActivatedAtMs > this.premiumActivatedAtMs ||
-            (other.premiumActivatedAtMs == this.premiumActivatedAtMs && other.premiumExpiresAtMs > this.premiumExpiresAtMs)
+        val preferOtherCycle = other.premiumActivatedAtMs > this.premiumActivatedAtMs
+        val sameCycle = other.premiumActivatedAtMs == this.premiumActivatedAtMs
+        val mergedActivatedAt = maxOf(this.premiumActivatedAtMs, other.premiumActivatedAtMs)
+        val mergedExpiresAt = when {
+            preferOtherCycle -> other.premiumExpiresAtMs
+            sameCycle -> maxOf(this.premiumExpiresAtMs, other.premiumExpiresAtMs)
+            else -> this.premiumExpiresAtMs
+        }
+        val mergedPremProjects = when {
+            preferOtherCycle -> other.premiumProjectsUsed
+            sameCycle -> maxOf(this.premiumProjectsUsed, other.premiumProjectsUsed)
+            else -> this.premiumProjectsUsed
+        }
+        val mergedPremExports = when {
+            preferOtherCycle -> other.premiumExportsUsed
+            sameCycle -> maxOf(this.premiumExportsUsed, other.premiumExportsUsed)
+            else -> this.premiumExportsUsed
+        }
         return SubscriptionState(
-            premiumActivatedAtMs = if (preferOtherPremium) other.premiumActivatedAtMs else this.premiumActivatedAtMs,
-            premiumExpiresAtMs = if (preferOtherPremium) other.premiumExpiresAtMs else this.premiumExpiresAtMs,
+            premiumActivatedAtMs = mergedActivatedAt,
+            premiumExpiresAtMs = mergedExpiresAt,
             freeProjectsCreatedEver = maxOf(this.freeProjectsCreatedEver, other.freeProjectsCreatedEver),
             freeExportsUsed = maxOf(this.freeExportsUsed, other.freeExportsUsed),
+            premiumProjectsUsed = mergedPremProjects,
+            premiumExportsUsed = mergedPremExports,
             hasEverHadPremium = this.hasEverHadPremium || other.hasEverHadPremium,
             lastKnownTimeMs = maxOf(this.lastKnownTimeMs, other.lastKnownTimeMs)
         )
@@ -74,6 +114,7 @@ data class SubscriptionState(
 enum class PremiumBlockReason {
     FREE_PROJECT_LIMIT,
     FREE_EXPORT_LIMIT,
+    PREMIUM_QUOTA_EXHAUSTED,
     PREMIUM_EXPIRED
 }
 
@@ -81,12 +122,15 @@ sealed class PremiumActivationResult {
     data class Activated(val expiresAtMs: Long) : PremiumActivationResult()
     data object InvalidOrExpiredKey : PremiumActivationResult()
     data object KeyAlreadyUsed : PremiumActivationResult()
+    data object AlreadyActiveInCycle : PremiumActivationResult()
 }
 
 object PremiumPlanManager {
 
-    const val MAX_FREE_PROJECTS = 5
-    const val MAX_FREE_EXPORTS = 5
+    const val MAX_FREE_PROJECTS = 3
+    const val MAX_FREE_EXPORTS = 3
+    const val MAX_PREMIUM_PROJECTS = 10
+    const val MAX_PREMIUM_EXPORTS = 10
     const val PREMIUM_DAYS = 7
     const val PREMIUM_DURATION_MS = 7L * 24L * 60L * 60L * 1000L
     const val KEY_WINDOW_MINUTES = 10

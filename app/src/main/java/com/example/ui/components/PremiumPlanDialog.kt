@@ -82,6 +82,8 @@ fun PremiumPlanDialog(
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     val isActive = subscription.isPremiumActive()
+    val isTimeActiveOnly = subscription.isPremiumTimeActive()
+    val isQuotaExhausted = isTimeActiveOnly && subscription.isPremiumQuotaExhausted()
     val isExpired = subscription.isExpired()
     val remainingLabel = remember(subscription, isBn) {
         PremiumPlanManager.formatRemainingDuration(subscription.remainingMillis(), isBn)
@@ -121,6 +123,7 @@ fun PremiumPlanDialog(
                     Text(
                         text = when {
                             isActive -> strings.planPremiumTitle
+                            isQuotaExhausted -> if (isBn) "১০টি লিমিট শেষ হয়েছে" else "10-Limit Cycle Complete"
                             isExpired -> strings.planExpiredTitle
                             else -> strings.planUpgradeCta
                         },
@@ -129,7 +132,12 @@ fun PremiumPlanDialog(
                     )
                     Text(
                         text = when {
-                            isActive -> remainingLabel
+                            isActive -> "$remainingLabel • ${subscription.premiumProjectsUsed}/${PremiumPlanManager.MAX_PREMIUM_PROJECTS} • ${subscription.premiumExportsUsed}/${PremiumPlanManager.MAX_PREMIUM_EXPORTS}"
+                            isQuotaExhausted -> if (isBn) {
+                                "প্রজেক্ট ${subscription.premiumProjectsUsed}/১০ • এক্সপোর্ট ${subscription.premiumExportsUsed}/১০"
+                            } else {
+                                "Projects ${subscription.premiumProjectsUsed}/10 • Exports ${subscription.premiumExportsUsed}/10"
+                            }
                             isExpired -> if (isBn) "ফ্রি মোডে ফিরে এসেছে" else "Reverted to Free mode"
                             else -> "${strings.planFreeTitle} • ${subscription.effectiveFreeProjectsUsed(projectCount)}/${PremiumPlanManager.MAX_FREE_PROJECTS} • ${subscription.freeExportsUsed}/${PremiumPlanManager.MAX_FREE_EXPORTS}"
                         },
@@ -146,17 +154,22 @@ fun PremiumPlanDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                if (blockReason != null && !isActive) {
+                if (blockReason != null && (!isActive || blockReason == PremiumBlockReason.PREMIUM_QUOTA_EXHAUSTED)) {
                     val reasonText = when (blockReason) {
                         PremiumBlockReason.FREE_PROJECT_LIMIT -> if (isBn) {
-                            "ফ্রি প্ল্যানে সর্বোচ্চ ৫টি প্রজেক্ট তৈরি করা যায়। আনলিমিটেড প্রজেক্ট বানাতে প্রিমিয়াম প্ল্যান চালু করুন।"
+                            "ফ্রি প্ল্যানে সর্বোচ্চ ৩টি প্রজেক্ট তৈরি করা যায়। আরও প্রজেক্ট বানাতে ৭ দিনের প্রিমিয়াম (১০ প্রজেক্ট ও ১০ APK) চালু করুন।"
                         } else {
-                            "Free plan is limited to 5 projects. Activate Premium to create unlimited projects."
+                            "Free plan is limited to 3 projects. Activate 7-day Premium (10 projects & 10 APK/AAB exports) to continue."
                         }
                         PremiumBlockReason.FREE_EXPORT_LIMIT -> if (isBn) {
-                            "ফ্রি প্ল্যানে সর্বোচ্চ ৫টি APK/AAB এক্সপোর্ট করা যায়। আরও এক্সপোর্ট করতে প্রিমিয়াম কী দিন।"
+                            "ফ্রি প্ল্যানে সর্বোচ্চ ৩টি APK/AAB এক্সপোর্ট করা যায়। আরও এক্সপোর্ট করতে প্রিমিয়াম কী দিন।"
                         } else {
-                            "Free plan allows up to 5 APK/AAB exports total. Activate Premium for unlimited exports."
+                            "Free plan allows up to 3 APK/AAB exports total. Activate 7-day Premium to unlock 10 exports."
+                        }
+                        PremiumBlockReason.PREMIUM_QUOTA_EXHAUSTED -> if (isBn) {
+                            "আপনার চলতি ৭ দিনের প্রিমিয়াম প্যাকেজের ১০টি লিমিট (প্রজেক্ট: ${subscription.premiumProjectsUsed}/১০, এক্সপোর্ট: ${subscription.premiumExportsUsed}/১০) পূর্ণ হয়েছে। নতুন প্যাকেজ নিতে আরেকটি প্রিমিয়াম কী দিন।"
+                        } else {
+                            "Your current 7-day Premium 10-limit cycle is complete (Projects ${subscription.premiumProjectsUsed}/10, Exports ${subscription.premiumExportsUsed}/10). Enter a new key for another 7-day cycle."
                         }
                         PremiumBlockReason.PREMIUM_EXPIRED -> if (isBn) {
                             "আপনার ৭ দিনের প্রিমিয়াম মেয়াদ শেষ হয়ে ফ্রি মোডে এসেছে। আগের প্রজেক্টগুলো ঠিকই থাকবে—তবে নতুন প্রজেক্ট বা APK বানাতে আবার প্রিমিয়াম কী দিতে হবে।"
@@ -206,9 +219,13 @@ fun PremiumPlanDialog(
                             )
                             Text(
                                 text = if (isActive) {
-                                    if (isBn) "আনলিমিটেড প্রজেক্ট + আনলিমিটেড APK/AAB চালু" else "Unlimited Projects + Unlimited APK/AAB Active"
+                                    if (isBn) {
+                                        "প্রজেক্ট বাকি: ${subscription.remainingProjectsOnPremium()}/১০ • APK বাকি: ${subscription.remainingExportsOnPremium()}/১০"
+                                    } else {
+                                        "Projects Left: ${subscription.remainingProjectsOnPremium()}/10 • Exports Left: ${subscription.remainingExportsOnPremium()}/10"
+                                    }
                                 } else {
-                                    if (isBn) "প্রিমিয়াম সুবিধাসমূহ (৭ দিনের মেয়াদ)" else "Premium Benefits (7 Days Access)"
+                                    if (isBn) "প্রিমিয়াম সুবিধাসমূহ (৭ দিনে ১০টি লিমিট)" else "Premium Benefits (7 Days • 10 Quota)"
                                 },
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold
@@ -216,9 +233,9 @@ fun PremiumPlanDialog(
                         }
                         Text(
                             text = if (isBn) {
-                                "• আনলিমিটেড প্রজেক্ট তৈরি\n• আনলিমিটেড APK ও Play Store AAB এক্সপোর্ট\n• ১টি কী ৭ দিনের জন্য সক্রিয় থাকবে (মেয়াদ শেষে প্রজেক্টগুলো সেভ থাকবে)"
+                                "• ৭ দিনের প্যাকেজে সর্বোচ্চ ১০টি প্রজেক্ট তৈরি\n• সর্বোচ্চ ১০টি APK ও Play Store AAB এক্সপোর্ট\n• এই ১০টি লিমিট বা ১ সপ্তাহ শেষ না হওয়া পর্যন্ত একবারই অ্যাক্টিভ করা যাবে"
                             } else {
-                                "• Create unlimited projects\n• Unlimited APK & Play Store AAB exports\n• 1 key unlocks 7 days (existing projects stay safe after expiry)"
+                                "• Up to 10 projects per 7-day cycle\n• Up to 10 APK & Play Store AAB exports per cycle\n• One activation per week until 7 days expire or 10-limit finishes"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -226,7 +243,7 @@ fun PremiumPlanDialog(
                     }
                 }
 
-                if (!isActive) {
+                if (!isActive || isQuotaExhausted) {
                     OutlinedTextField(
                         value = keyDraft,
                         onValueChange = {
@@ -263,6 +280,13 @@ fun PremiumPlanDialog(
                                     }
                                     PremiumActivationResult.KeyAlreadyUsed -> {
                                         errorMsg = strings.planUsedKeyError
+                                    }
+                                    PremiumActivationResult.AlreadyActiveInCycle -> {
+                                        errorMsg = if (isBn) {
+                                            "আপনার চলতি ৭ দিনের (১০ লিমিট) প্রিমিয়াম এখনো চালু আছে। লিমিট বা মেয়াদ শেষ হলে নতুন কী দিতে পারবেন।"
+                                        } else {
+                                            "Your current 7-day (10-limit) cycle is still active. Renew after it expires or reaches 10."
+                                        }
                                     }
                                 }
                             }
@@ -349,7 +373,7 @@ fun PremiumPlanDialog(
             }
         },
         confirmButton = {
-            if (isActive) {
+            if (isActive && !isQuotaExhausted) {
                 Button(onClick = onDismiss) {
                     Text("OK")
                 }

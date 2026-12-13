@@ -292,7 +292,7 @@ fun getStudioStrings(lang: AppLanguage): StudioStrings = when (lang) {
         planOpenTelegramBtn = "Message on Telegram",
         planInvalidKeyError = "Invalid or expired key (keys expire after 10 minutes).",
         planUsedKeyError = "This key has already been activated.",
-        planActivatedSuccess = "7-Day Premium activated! Unlimited projects & exports unlocked."
+        planActivatedSuccess = "7-Day Premium activated! Up to 10 projects & 10 APK/AAB exports unlocked."
     )
     AppLanguage.BN -> StudioStrings(
         appTitle = "Faysal Native",
@@ -411,18 +411,18 @@ fun getStudioStrings(lang: AppLanguage): StudioStrings = when (lang) {
         websitePresetHint = "শুধু আপনার ওয়েবসাইটের লিংক দিন—অ্যাপ ওপেন হলেই সরাসরি ফুলস্ক্রিন WebView-তে আপনার সাইট লোড হবে।",
         presetPickerLabel = "প্রজেক্ট প্রিসেট বাছাই করুন",
         notifAdminTitle = "অ্যাডমিন নোটিফিকেশন",
-        notifAdminSubtitle = "এটি চালু করলে একটি সুরক্ষিত লাইভ এপিআই তৈরি হবে। অ্যাডমিন প্যানেল HTML বা এখান থেকে পাঠালে অ্যাপ ব্যবহারকারী সকল অনলাইন ইউজার সাথে সাথে নোটিফিকেশন পাবে।",
-        notifAdminSecurityBadge = "E2E এনক্রিপ্টেড • HMAC-SHA256 • অ্যান্টি-রিপ্লে সুরক্ষিত",
-        notifAdminEndpointLabel = "লাইভ HTTPS API এন্ডপয়েন্ট",
+        notifAdminSubtitle = "এটি চালু করলে সুরক্ষিত লাইভ API বা Firebase ডাটাবেস কানেকশন তৈরি হবে। অ্যাডমিন প্যানেল HTML থেকে ডাটা পাঠালে সব ইউজার অ্যাপে পুশ পাবে।",
+        notifAdminSecurityBadge = "Firebase / E2E এনক্রিপ্টেড • HMAC-SHA256 • ডাটাবেস সিঙ্ক",
+        notifAdminEndpointLabel = "লাইভ HTTPS / Firebase API এন্ডপয়েন্ট",
         notifAdminChannelLabel = "চ্যানেল আইডি (Channel ID)",
         notifAdminSecretLabel = "সিক্রেট API কী (Secret Key)",
         notifAdminRegenerateBtn = "নতুন কী তৈরি",
-        notifAdminCustomServerLabel = "কাস্টম HTTPS সার্ভার URL (ঐচ্ছিক)",
-        notifAdminCustomServerHint = "খালি রাখলে ডিফল্ট সুরক্ষিত সার্ভার ব্যবহার হবে, অথবা https:// দিন",
+        notifAdminCustomServerLabel = "Firebase Database URL বা API কোড (ঐচ্ছিক)",
+        notifAdminCustomServerHint = "খালি রাখলে ডিফল্ট সার্ভার চলবে, অথবা https://your-db.firebaseio.com দিন",
         notifAdminCopyAdminHtmlBtn = "অ্যাডমিন প্যানেল HTML",
         notifAdminCopyUserHtmlBtn = "ইউজার প্যানেল HTML",
         notifAdminCopyJsonBtn = "API JSON কনফিগ",
-        notifAdminAutoBuiltNote = "ইউজার প্যানেলের HTML-এ কোড না বসালেও এই সেটিং দিয়ে APK বানালে ইউজার অনলাইনে অটোমেটিক নোটিফিকেশন পাবে।",
+        notifAdminAutoBuiltNote = "ইউজার প্যানেলের HTML-এ কোড বসালে বা APK বানালে অ্যাপ ওপেন করার সময় Firebase/ডাটাবেস কানেক্ট (Yes/No) জিজ্ঞাসা করবে।",
         notifAdminLiveSendHeader = "এখনই সব অনলাইন ইউজারকে লাইভ পাঠান",
         notifAdminSendNowBtn = "লাইভ পাঠান",
         planFreeTitle = "ফ্রি প্ল্যান",
@@ -436,6 +436,6 @@ fun getStudioStrings(lang: AppLanguage): StudioStrings = when (lang) {
         planOpenTelegramBtn = "টেলিগ্রামে যোগাযোগ",
         planInvalidKeyError = "ভুল বা মেয়াদোত্তীর্ণ কী (একটি কী মাত্র ১০ মিনিট কাজ করে)।",
         planUsedKeyError = "এই কী-টি ইতিমধ্যেই ব্যবহার করা হয়েছে।",
-        planActivatedSuccess = "৭ দিনের প্রিমিয়াম চালু হয়েছে! এখন আনলিমিটেড প্রজেক্ট ও APK/AAB বানাতে পারবেন।"
+        planActivatedSuccess = "৭ দিনের প্রিমিয়াম চালু হয়েছে! এই সপ্তাহে সর্বোচ্চ ১০টি প্রজেক্ট ও ১০টি APK/AAB বানাতে পারবেন।"
     )
 }

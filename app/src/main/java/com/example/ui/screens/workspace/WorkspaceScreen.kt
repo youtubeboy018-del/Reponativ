@@ -254,6 +254,7 @@ fun WorkspaceScreen(
                                 showFeedback("Notification logo updated!")
                             },
                             onClearNotifLogo = { onClearNotificationLogo(project) },
+                            onInjectUserHtml = { updatedHtml -> onHtmlChanged(project, updatedHtml) },
                             onFeedback = ::showFeedback
                         )
                         3 -> PreviewTab(

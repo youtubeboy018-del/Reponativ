@@ -151,6 +151,7 @@ object PackageBuilderEngine {
         val safeAdminEndpoint = resolvedAdminEndpoint.escapeJson()
         val safeAdminSecret = (if (adminPushActive) notifCfg.adminApiSecret else "").escapeJson()
         val adminPollSec = notifCfg.adminPollSeconds.coerceIn(5, 300)
+        val adminAskConnect = notifCfg.adminAskConnectOnLaunch
 
         val safeAppName = project.appName.escapeJson()
         val safePkg = project.packageName.escapeJson()
@@ -170,6 +171,7 @@ object PackageBuilderEngine {
                   "antiTamper": $antiTamper,
                   "assetEncrypted": $encryptAssets,
                   "adminPushEnabled": $adminPushActive,
+                  "adminAskConnectOnLaunch": $adminAskConnect,
                   "adminEndpoint": "$safeAdminEndpoint",
                   "adminApiSecret": "$safeAdminSecret",
                   "adminPollSeconds": $adminPollSec
@@ -211,6 +213,7 @@ object PackageBuilderEngine {
               "xorKey": $xorKey,
               "notifEnabled": $notifActive,
               "adminPushEnabled": $adminPushActive,
+              "adminAskConnectOnLaunch": $adminAskConnect,
               "notifSenderName": "$safeSender",
               "notifScheduleMode": "${notifCfg.scheduleMode.name}",
               "notifIntervalMinutes": ${notifCfg.intervalMinutes.coerceAtLeast(5)},

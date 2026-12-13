@@ -228,10 +228,12 @@ fun ProjectsScreen(
             item(key = "premium_banner") {
                 val isBn = language == AppLanguage.BN
                 val isPremiumActive = subscription.isPremiumActive()
+                val isTimeActiveOnly = subscription.isPremiumTimeActive()
+                val isQuotaExhausted = isTimeActiveOnly && subscription.isPremiumQuotaExhausted()
                 val isExpired = subscription.isExpired()
                 val accentColor = when {
                     isPremiumActive -> Color(0xFF00DFAA)
-                    isExpired -> MaterialTheme.colorScheme.error
+                    isQuotaExhausted || isExpired -> MaterialTheme.colorScheme.error
                     else -> Color(0xFFFFC107)
                 }
                 Surface(
@@ -268,6 +270,7 @@ fun ProjectsScreen(
                             Text(
                                 text = when {
                                     isPremiumActive -> strings.planPremiumTitle
+                                    isQuotaExhausted -> if (isBn) "১০টি লিমিট শেষ" else "10-Limit Complete"
                                     isExpired -> strings.planExpiredTitle
                                     else -> strings.planFreeTitle
                                 },
@@ -277,7 +280,16 @@ fun ProjectsScreen(
                             Text(
                                 text = when {
                                     isPremiumActive -> PremiumPlanManager.formatRemainingDuration(subscription.remainingMillis(), isBn) +
-                                        (if (isBn) " • আনলিমিটেড" else " • Unlimited")
+                                        (if (isBn) {
+                                            " • প্রজেক্ট ${subscription.premiumProjectsUsed}/${PremiumPlanManager.MAX_PREMIUM_PROJECTS} • এক্সপোর্ট ${subscription.premiumExportsUsed}/${PremiumPlanManager.MAX_PREMIUM_EXPORTS}"
+                                        } else {
+                                            " • ${subscription.premiumProjectsUsed}/${PremiumPlanManager.MAX_PREMIUM_PROJECTS} • ${subscription.premiumExportsUsed}/${PremiumPlanManager.MAX_PREMIUM_EXPORTS}"
+                                        })
+                                    isQuotaExhausted -> if (isBn) {
+                                        "প্রজেক্ট ${subscription.premiumProjectsUsed}/১০, এক্সপোর্ট ${subscription.premiumExportsUsed}/১০ • নতুন কী দিন"
+                                    } else {
+                                        "10-limit complete (${subscription.premiumProjectsUsed}/10 • ${subscription.premiumExportsUsed}/10) • Renew"
+                                    }
                                     isExpired -> if (isBn) {
                                         "ফ্রি মোড (আগের প্রজেক্ট সেভ আছে) • রিনিউ করুন"
                                     } else {

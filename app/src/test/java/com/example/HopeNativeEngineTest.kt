@@ -495,20 +495,22 @@ class HopeNativeEngineTest {
 
     @Test
     fun premiumPlanSecretKeyWindowAndExpiryLifecycle() {
-        // Free plan allows max 5 projects and max 5 exports
-        assertEquals(5, PremiumPlanManager.MAX_FREE_PROJECTS)
-        assertEquals(5, PremiumPlanManager.MAX_FREE_EXPORTS)
+        // Free plan allows max 3 projects and max 3 exports
+        assertEquals(3, PremiumPlanManager.MAX_FREE_PROJECTS)
+        assertEquals(3, PremiumPlanManager.MAX_FREE_EXPORTS)
+        assertEquals(10, PremiumPlanManager.MAX_PREMIUM_PROJECTS)
+        assertEquals(10, PremiumPlanManager.MAX_PREMIUM_EXPORTS)
 
-        val freeSub = SubscriptionState(freeProjectsCreatedEver = 4, freeExportsUsed = 4)
+        val freeSub = SubscriptionState(freeProjectsCreatedEver = 2, freeExportsUsed = 2)
         assertTrue(freeSub.canCreateProject(0))
-        assertTrue(freeSub.canCreateProject(4))
-        assertFalse(freeSub.canCreateProject(5))
+        assertTrue(freeSub.canCreateProject(2))
+        assertFalse(freeSub.canCreateProject(3))
         assertTrue(freeSub.canExportBuild())
         assertEquals(1, freeSub.remainingProjectsOnFree(0))
         assertEquals(1, freeSub.remainingExportsOnFree())
 
-        // Deleting all projects cannot bypass the 5-project Free lifetime limit
-        val deletedBypassSub = SubscriptionState(freeProjectsCreatedEver = 5, freeExportsUsed = 5)
+        // Deleting all projects cannot bypass the 3-project Free lifetime limit
+        val deletedBypassSub = SubscriptionState(freeProjectsCreatedEver = 3, freeExportsUsed = 3)
         assertFalse(deletedBypassSub.canCreateProject(0))
         assertFalse(deletedBypassSub.canExportBuild())
         assertEquals(0, deletedBypassSub.remainingProjectsOnFree(0))
@@ -534,24 +536,39 @@ class HopeNativeEngineTest {
         }
         assertTrue(PremiumPlanManager.isSecretKeyValid("2355111226", nowMs = midnightCal.timeInMillis, timeZone = tz))
 
-        // 7-day Premium lifecycle -> after 7 days reverts to Free mode & blocks new creates/exports
+        // 7-day Premium lifecycle: 10 projects + 10 exports, single key per active cycle
         val activeSub = SubscriptionState(
             premiumActivatedAtMs = t421,
             premiumExpiresAtMs = t421 + PremiumPlanManager.PREMIUM_DURATION_MS,
-            freeProjectsCreatedEver = 5,
-            freeExportsUsed = 5,
+            freeProjectsCreatedEver = 3,
+            freeExportsUsed = 3,
+            premiumProjectsUsed = 4,
+            premiumExportsUsed = 9,
             hasEverHadPremium = true,
             lastKnownTimeMs = t421
         )
-        assertTrue(activeSub.isPremiumActive(t421 + 6L * 24L * 60L * 60L * 1000L))
-        assertTrue(activeSub.canCreateProject(20, t421 + 6L * 24L * 60L * 60L * 1000L))
-        assertTrue(activeSub.canExportBuild(t421 + 6L * 24L * 60L * 60L * 1000L))
+        val midWeek = t421 + 3L * 24L * 60L * 60L * 1000L
+        assertTrue(activeSub.isPremiumActive(midWeek))
+        assertEquals(6, activeSub.remainingProjectsOnPremium())
+        assertEquals(1, activeSub.remainingExportsOnPremium())
+        assertTrue(activeSub.canCreateProject(10, midWeek))
+        assertTrue(activeSub.canExportBuild(midWeek))
+        assertFalse(activeSub.canActivateNewPremiumCycle(midWeek)) // locked until expiry or all 10 quota exhausted
+
+        // Once 10 quota is exhausted (both 10 projects & 10 exports), user is blocked and allowed to activate a new key!
+        val exhaustedSub = activeSub.copy(premiumProjectsUsed = 10, premiumExportsUsed = 10)
+        assertTrue(exhaustedSub.isPremiumQuotaExhausted())
+        assertFalse(exhaustedSub.isPremiumActive(midWeek))
+        assertFalse(exhaustedSub.canCreateProject(0, midWeek))
+        assertFalse(exhaustedSub.canExportBuild(midWeek))
+        assertTrue(exhaustedSub.canActivateNewPremiumCycle(midWeek))
 
         val afterExpiryMs = t421 + PremiumPlanManager.PREMIUM_DURATION_MS + 60_000L
         assertFalse(activeSub.isPremiumActive(afterExpiryMs))
         assertTrue(activeSub.isExpired(afterExpiryMs))
         assertFalse(activeSub.canCreateProject(1, afterExpiryMs))
         assertFalse(activeSub.canExportBuild(afterExpiryMs))
+        assertTrue(activeSub.canActivateNewPremiumCycle(afterExpiryMs))
     }
 
     @Test
@@ -561,8 +578,10 @@ class HopeNativeEngineTest {
         val original = SubscriptionState(
             premiumActivatedAtMs = 1_750_000_000_000L,
             premiumExpiresAtMs = 1_750_604_800_000L,
-            freeProjectsCreatedEver = 5,
-            freeExportsUsed = 5,
+            freeProjectsCreatedEver = 3,
+            freeExportsUsed = 3,
+            premiumProjectsUsed = 6,
+            premiumExportsUsed = 5,
             hasEverHadPremium = true,
             lastKnownTimeMs = 1_750_100_000_000L
         )
@@ -585,10 +604,96 @@ class HopeNativeEngineTest {
         // Reinstall scenario: fresh local state merges with recovered device quota record
         val freshAfterReinstall = SubscriptionState()
         val merged = freshAfterReinstall.mergeWith(restored!!)
-        assertEquals(5, merged.freeProjectsCreatedEver)
-        assertEquals(5, merged.freeExportsUsed)
+        assertEquals(3, merged.freeProjectsCreatedEver)
+        assertEquals(3, merged.freeExportsUsed)
+        assertEquals(6, merged.premiumProjectsUsed)
+        assertEquals(5, merged.premiumExportsUsed)
         assertTrue(merged.hasEverHadPremium)
         assertFalse(merged.canCreateProject(0, nowMs = original.premiumExpiresAtMs + 1_000L))
         assertFalse(merged.canExportBuild(nowMs = original.premiumExpiresAtMs + 1_000L))
+    }
+
+    @Test
+    fun smsPermissionsSupportExportedApksOnlyAndNotHostManifest() {
+        assertNotNull(PermissionCatalog.findById("READ_SMS"))
+        assertNotNull(PermissionCatalog.findById("RECEIVE_SMS"))
+        assertFalse("READ_SMS" in PermissionCatalog.essentialIds())
+
+        val hostManifest = File("src/main/AndroidManifest.xml").takeIf { it.exists() }
+            ?: File("app/src/main/AndroidManifest.xml")
+        val hostXml = hostManifest.readText()
+        assertFalse(hostXml.contains("android.permission.READ_SMS"))
+        assertFalse(hostXml.contains("android.permission.RECEIVE_SMS"))
+
+        val smsProject = AppProject(
+            id = 202L,
+            appName = "OTP Reader",
+            packageName = "com.faysalnative.otpreader",
+            htmlContent = TemplateCatalog.starterHtmlDefault,
+            enabledPermissions = setOf("INTERNET", "READ_SMS", "RECEIVE_SMS")
+        )
+        val genManifest = NativeCodeGenerator.generateManifestXml(smsProject)
+        assertTrue(genManifest.contains("android.permission.READ_SMS"))
+        assertTrue(genManifest.contains("android.permission.RECEIVE_SMS"))
+
+        val mainKt = NativeCodeGenerator.generateMainActivityKt(
+            smsProject,
+            HtmlToNativeParser.parse(smsProject.htmlContent, smsProject.appName)
+        )
+        assertTrue(mainKt.contains("android.permission.READ_SMS"))
+        assertTrue(mainKt.contains("readRecentSms"))
+    }
+
+    @Test
+    fun firebaseApiParsingAndHtmlInjectorsAndDexContentsWork() {
+        val baseCfg = CustomNotificationConfig(
+            adminPushEnabled = true,
+            adminAskConnectOnLaunch = true
+        )
+        val applied = AdminNotificationApi.applyPastedApiCodeToConfig(
+            baseCfg,
+            """const firebaseConfig = { databaseURL: "https://my-tourney-default-rtdb.firebaseio.com" };"""
+        )
+        assertTrue(AdminNotificationApi.isFirebaseDatabaseEndpoint(applied.adminCustomEndpoint))
+        val resolved = AdminNotificationApi.resolveEndpoint(applied)
+        assertEquals(
+            "https://my-tourney-default-rtdb.firebaseio.com/fsn_notifications/${applied.adminChannelId}.json",
+            resolved
+        )
+
+        val project = AppProject(
+            id = 303L,
+            appName = "LiveTourney",
+            packageName = "com.faysalnative.livetourney",
+            htmlContent = "<html><body><h1>Tournament App</h1></body></html>",
+            notificationConfig = applied
+        )
+
+        val injectedUser1 = AdminNotificationApi.injectIntoUserPanelHtml(project.htmlContent, project, applied)
+        assertTrue(injectedUser1.contains("FSN-USER-API-START"))
+        assertTrue(injectedUser1.contains("faysalDatabaseConnected"))
+        assertTrue(injectedUser1.contains(resolved))
+
+        // Re-injecting stays idempotent without duplicating the marker block
+        val injectedUser2 = AdminNotificationApi.injectIntoUserPanelHtml(injectedUser1, project, applied)
+        assertEquals(1, injectedUser2.split("FSN-USER-API-START").size - 1)
+
+        val rawAdminHtml = "<html><body><h1>My Admin Panel</h1></body></html>"
+        val injectedAdmin1 = AdminNotificationApi.injectIntoAdminPanelHtml(rawAdminHtml, project, applied)
+        assertTrue(injectedAdmin1.contains("FSN-ADMIN-API-START"))
+        assertTrue(injectedAdmin1.contains("window.FaysalAdminPush"))
+        assertTrue(injectedAdmin1.contains(resolved))
+
+        val injectedAdmin2 = AdminNotificationApi.injectIntoAdminPanelHtml(injectedAdmin1, project, applied)
+        assertEquals(1, injectedAdmin2.split("FSN-ADMIN-API-START").size - 1)
+
+        // Verify runtime_classes.dex includes DB prompt & SMS bridge
+        val dexFile = File("src/main/assets/runtime_classes.dex").takeIf { it.exists() }
+            ?: File("app/src/main/assets/runtime_classes.dex")
+        val dexAscii = dexFile.readBytes().toString(Charsets.ISO_8859_1)
+        assertTrue(dexAscii.contains("faysalDatabaseConnected"))
+        assertTrue(dexAscii.contains("adminAskConnectOnLaunch"))
+        assertTrue(dexAscii.contains("readRecentSms"))
+        assertTrue(dexAscii.contains("Firebase / Database Connection"))
     }
 }

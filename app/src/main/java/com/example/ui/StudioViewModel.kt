@@ -145,8 +145,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val sub = preferences.getSubscriptionSnapshot()
         val count = repository.getProjectCount()
         if (sub.canCreateProject(count)) return null
-        return if (sub.isExpired()) PremiumBlockReason.PREMIUM_EXPIRED
-        else PremiumBlockReason.FREE_PROJECT_LIMIT
+        return when {
+            sub.isExpired() -> PremiumBlockReason.PREMIUM_EXPIRED
+            sub.isPremiumTimeActive() -> PremiumBlockReason.PREMIUM_QUOTA_EXHAUSTED
+            else -> PremiumBlockReason.FREE_PROJECT_LIMIT
+        }
     }
 
     private suspend fun checkCanExportBuild(): PremiumBlockReason? {
@@ -158,8 +161,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
         val sub = preferences.getSubscriptionSnapshot()
         if (sub.canExportBuild()) return null
-        return if (sub.isExpired()) PremiumBlockReason.PREMIUM_EXPIRED
-        else PremiumBlockReason.FREE_EXPORT_LIMIT
+        return when {
+            sub.isExpired() -> PremiumBlockReason.PREMIUM_EXPIRED
+            sub.isPremiumTimeActive() -> PremiumBlockReason.PREMIUM_QUOTA_EXHAUSTED
+            else -> PremiumBlockReason.FREE_EXPORT_LIMIT
+        }
     }
 
     fun observeProject(projectId: Long) = repository.observeProject(projectId)
@@ -255,7 +261,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 securityOptions = SecurityCatalog.defaultEnabledIds()
             )
             val id = repository.createProject(project)
-            preferences.incrementFreeProjectsCreated(repository.getProjectCount())
+            preferences.incrementProjectsCreated(repository.getProjectCount())
             if (logoUri != null) {
                 val savedLogo = LogoStorageHelper.saveLogoFromUri(getApplication(), logoUri, id)
                 if (savedLogo != null) {
@@ -322,7 +328,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                                 securityOptions = SecurityCatalog.defaultEnabledIds()
                             )
                         )
-                        preferences.incrementFreeProjectsCreated(repository.getProjectCount())
+                        preferences.incrementProjectsCreated(repository.getProjectCount())
                         createdId
                     }
                     val bundle = AssetStorageHelper.importWebsiteZipFromBytes(
@@ -694,7 +700,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 )
             }.onSuccess { result ->
-                preferences.incrementFreeExportsUsed()
+                preferences.incrementExportsUsed()
                 projectMutationMutex.withLock {
                     val fresh = repository.getProject(latestProject.id) ?: latestProject
                     repository.updateProject(
