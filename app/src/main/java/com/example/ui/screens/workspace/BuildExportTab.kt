@@ -300,9 +300,9 @@ fun BuildExportTab(
                                     text = when {
                                         isPremiumActive -> "${strings.planPremiumTitle} • ${subscription.remainingExportsOnPremium()}/${PremiumPlanManager.MAX_PREMIUM_EXPORTS} ${if (isBn) "এক্সপোর্ট বাকি" else "left"} • ${PremiumPlanManager.formatRemainingDuration(subscription.remainingMillis(), isBn)}"
                                         isQuotaExhausted -> if (isBn) {
-                                            "প্রিমিয়াম ১০ লিমিট শেষ (${subscription.premiumExportsUsed}/১০) — নতুন কী দিন"
+                                            "প্রিমিয়াম ২০ এক্সপোর্ট শেষ (${subscription.premiumExportsUsed}/২০) — নতুন কী দিন"
                                         } else {
-                                            "Premium 10-limit finished (${subscription.premiumExportsUsed}/10) — Tap to renew"
+                                            "Premium 20-export limit finished (${subscription.premiumExportsUsed}/20) — Tap to renew"
                                         }
                                         isExpired -> if (isBn) "${strings.planExpiredTitle} — নতুন কী দিয়ে প্রিমিয়াম চালু করুন" else "${strings.planExpiredTitle} — Tap to renew Premium"
                                         else -> if (isBn) {

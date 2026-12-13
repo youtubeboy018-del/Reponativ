@@ -292,7 +292,7 @@ fun getStudioStrings(lang: AppLanguage): StudioStrings = when (lang) {
         planOpenTelegramBtn = "Message on Telegram",
         planInvalidKeyError = "Invalid or expired key (keys expire after 10 minutes).",
         planUsedKeyError = "This key has already been activated.",
-        planActivatedSuccess = "7-Day Premium activated! Up to 10 projects & 10 APK/AAB exports unlocked."
+        planActivatedSuccess = "7-Day Premium activated! Unlimited projects & up to 20 APK/AAB exports unlocked."
     )
     AppLanguage.BN -> StudioStrings(
         appTitle = "Faysal Native",
@@ -436,6 +436,6 @@ fun getStudioStrings(lang: AppLanguage): StudioStrings = when (lang) {
         planOpenTelegramBtn = "টেলিগ্রামে যোগাযোগ",
         planInvalidKeyError = "ভুল বা মেয়াদোত্তীর্ণ কী (একটি কী মাত্র ১০ মিনিট কাজ করে)।",
         planUsedKeyError = "এই কী-টি ইতিমধ্যেই ব্যবহার করা হয়েছে।",
-        planActivatedSuccess = "৭ দিনের প্রিমিয়াম চালু হয়েছে! এই সপ্তাহে সর্বোচ্চ ১০টি প্রজেক্ট ও ১০টি APK/AAB বানাতে পারবেন।"
+        planActivatedSuccess = "৭ দিনের প্রিমিয়াম চালু হয়েছে! এই সপ্তাহে আনলিমিটেড প্রজেক্ট ও সর্বোচ্চ ২০টি APK/AAB এক্সপোর্ট করতে পারবেন।"
     )
 }

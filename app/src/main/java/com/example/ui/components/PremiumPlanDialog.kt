@@ -123,7 +123,7 @@ fun PremiumPlanDialog(
                     Text(
                         text = when {
                             isActive -> strings.planPremiumTitle
-                            isQuotaExhausted -> if (isBn) "১০টি লিমিট শেষ হয়েছে" else "10-Limit Cycle Complete"
+                            isQuotaExhausted -> if (isBn) "২০টি এক্সপোর্ট লিমিট শেষ" else "20-Export Limit Complete"
                             isExpired -> strings.planExpiredTitle
                             else -> strings.planUpgradeCta
                         },
@@ -132,11 +132,11 @@ fun PremiumPlanDialog(
                     )
                     Text(
                         text = when {
-                            isActive -> "$remainingLabel • ${subscription.premiumProjectsUsed}/${PremiumPlanManager.MAX_PREMIUM_PROJECTS} • ${subscription.premiumExportsUsed}/${PremiumPlanManager.MAX_PREMIUM_EXPORTS}"
+                            isActive -> "$remainingLabel • ${if (isBn) "আনলিমিটেড প্রজেক্ট" else "Unlimited Projects"} • ${subscription.premiumExportsUsed}/${PremiumPlanManager.MAX_PREMIUM_EXPORTS}"
                             isQuotaExhausted -> if (isBn) {
-                                "প্রজেক্ট ${subscription.premiumProjectsUsed}/১০ • এক্সপোর্ট ${subscription.premiumExportsUsed}/১০"
+                                "সাপ্তাহিক এক্সপোর্ট ${subscription.premiumExportsUsed}/২০ পূর্ণ হয়েছে"
                             } else {
-                                "Projects ${subscription.premiumProjectsUsed}/10 • Exports ${subscription.premiumExportsUsed}/10"
+                                "Weekly Exports ${subscription.premiumExportsUsed}/20 Complete"
                             }
                             isExpired -> if (isBn) "ফ্রি মোডে ফিরে এসেছে" else "Reverted to Free mode"
                             else -> "${strings.planFreeTitle} • ${subscription.effectiveFreeProjectsUsed(projectCount)}/${PremiumPlanManager.MAX_FREE_PROJECTS} • ${subscription.freeExportsUsed}/${PremiumPlanManager.MAX_FREE_EXPORTS}"
@@ -157,19 +157,19 @@ fun PremiumPlanDialog(
                 if (blockReason != null && (!isActive || blockReason == PremiumBlockReason.PREMIUM_QUOTA_EXHAUSTED)) {
                     val reasonText = when (blockReason) {
                         PremiumBlockReason.FREE_PROJECT_LIMIT -> if (isBn) {
-                            "ফ্রি প্ল্যানে সর্বোচ্চ ৩টি প্রজেক্ট তৈরি করা যায়। আরও প্রজেক্ট বানাতে ৭ দিনের প্রিমিয়াম (১০ প্রজেক্ট ও ১০ APK) চালু করুন।"
+                            "ফ্রি প্ল্যানে সর্বোচ্চ ৩টি প্রজেক্ট তৈরি করা যায়। আনলিমিটেড প্রজেক্ট ও ২০টি APK/AAB বানাতে ৭ দিনের প্রিমিয়াম চালু করুন।"
                         } else {
-                            "Free plan is limited to 3 projects. Activate 7-day Premium (10 projects & 10 APK/AAB exports) to continue."
+                            "Free plan is limited to 3 projects. Activate 7-day Premium (unlimited projects & 20 APK/AAB exports) to continue."
                         }
                         PremiumBlockReason.FREE_EXPORT_LIMIT -> if (isBn) {
-                            "ফ্রি প্ল্যানে সর্বোচ্চ ৩টি APK/AAB এক্সপোর্ট করা যায়। আরও এক্সপোর্ট করতে প্রিমিয়াম কী দিন।"
+                            "ফ্রি প্ল্যানে সর্বোচ্চ ৩টি APK/AAB এক্সপোর্ট করা যায়। আরও ২০টি এক্সপোর্ট আনলক করতে প্রিমিয়াম কী দিন।"
                         } else {
-                            "Free plan allows up to 3 APK/AAB exports total. Activate 7-day Premium to unlock 10 exports."
+                            "Free plan allows up to 3 APK/AAB exports total. Activate 7-day Premium to unlock 20 exports."
                         }
                         PremiumBlockReason.PREMIUM_QUOTA_EXHAUSTED -> if (isBn) {
-                            "আপনার চলতি ৭ দিনের প্রিমিয়াম প্যাকেজের ১০টি লিমিট (প্রজেক্ট: ${subscription.premiumProjectsUsed}/১০, এক্সপোর্ট: ${subscription.premiumExportsUsed}/১০) পূর্ণ হয়েছে। নতুন প্যাকেজ নিতে আরেকটি প্রিমিয়াম কী দিন।"
+                            "আপনার চলতি ৭ দিনের প্রিমিয়াম প্যাকেজের ২০টি ফাইল এক্সপোর্ট (${subscription.premiumExportsUsed}/২০) শেষ হয়েছে। আবার ২০টি এক্সপোর্ট নিতে নতুন প্রিমিয়াম কী দিন।"
                         } else {
-                            "Your current 7-day Premium 10-limit cycle is complete (Projects ${subscription.premiumProjectsUsed}/10, Exports ${subscription.premiumExportsUsed}/10). Enter a new key for another 7-day cycle."
+                            "Your current 7-day Premium 20-export quota is complete (${subscription.premiumExportsUsed}/20). Enter a new key for another 7-day cycle."
                         }
                         PremiumBlockReason.PREMIUM_EXPIRED -> if (isBn) {
                             "আপনার ৭ দিনের প্রিমিয়াম মেয়াদ শেষ হয়ে ফ্রি মোডে এসেছে। আগের প্রজেক্টগুলো ঠিকই থাকবে—তবে নতুন প্রজেক্ট বা APK বানাতে আবার প্রিমিয়াম কী দিতে হবে।"
@@ -220,12 +220,12 @@ fun PremiumPlanDialog(
                             Text(
                                 text = if (isActive) {
                                     if (isBn) {
-                                        "প্রজেক্ট বাকি: ${subscription.remainingProjectsOnPremium()}/১০ • APK বাকি: ${subscription.remainingExportsOnPremium()}/১০"
+                                        "প্রজেক্ট: আনলিমিটেড • এক্সপোর্ট বাকি: ${subscription.remainingExportsOnPremium()}/২০"
                                     } else {
-                                        "Projects Left: ${subscription.remainingProjectsOnPremium()}/10 • Exports Left: ${subscription.remainingExportsOnPremium()}/10"
+                                        "Projects: Unlimited • Exports Left: ${subscription.remainingExportsOnPremium()}/20"
                                     }
                                 } else {
-                                    if (isBn) "প্রিমিয়াম সুবিধাসমূহ (৭ দিনে ১০টি লিমিট)" else "Premium Benefits (7 Days • 10 Quota)"
+                                    if (isBn) "প্রিমিয়াম সুবিধাসমূহ (১ সপ্তাহ • ২০টি এক্সপোর্ট)" else "Premium Benefits (7 Days • 20 Exports)"
                                 },
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold
@@ -233,9 +233,9 @@ fun PremiumPlanDialog(
                         }
                         Text(
                             text = if (isBn) {
-                                "• ৭ দিনের প্যাকেজে সর্বোচ্চ ১০টি প্রজেক্ট তৈরি\n• সর্বোচ্চ ১০টি APK ও Play Store AAB এক্সপোর্ট\n• এই ১০টি লিমিট বা ১ সপ্তাহ শেষ না হওয়া পর্যন্ত একবারই অ্যাক্টিভ করা যাবে"
+                                "• ১ সপ্তাহের প্রিমিয়াম প্যাকেজে আনলিমিটেড প্রজেক্ট তৈরি\n• প্রতি সপ্তাহে সর্বোচ্চ ২০টি APK ও Play Store AAB এক্সপোর্ট\n• ফ্রি প্ল্যানে সর্বোচ্চ ৩টি প্রজেক্ট ও ৩টি এক্সপোর্ট\n• ২০টি এক্সপোর্ট বা ১ সপ্তাহ শেষ না হওয়া পর্যন্ত একবারই কী দেওয়া যাবে"
                             } else {
-                                "• Up to 10 projects per 7-day cycle\n• Up to 10 APK & Play Store AAB exports per cycle\n• One activation per week until 7 days expire or 10-limit finishes"
+                                "• Unlimited projects during active 7-day Premium\n• Up to 20 APK & Play Store AAB exports per 7-day cycle\n• Free plan is capped at 3 projects & 3 exports lifetime\n• One key activation per cycle until 7 days expire or 20 exports complete"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -283,9 +283,9 @@ fun PremiumPlanDialog(
                                     }
                                     PremiumActivationResult.AlreadyActiveInCycle -> {
                                         errorMsg = if (isBn) {
-                                            "আপনার চলতি ৭ দিনের (১০ লিমিট) প্রিমিয়াম এখনো চালু আছে। লিমিট বা মেয়াদ শেষ হলে নতুন কী দিতে পারবেন।"
+                                            "আপনার চলতি ৭ দিনের (২০ এক্সপোর্ট) প্রিমিয়াম এখনো চালু আছে। লিমিট বা মেয়াদ শেষ হলে নতুন কী দিতে পারবেন।"
                                         } else {
-                                            "Your current 7-day (10-limit) cycle is still active. Renew after it expires or reaches 10."
+                                            "Your current 7-day (20-export) cycle is still active. Renew after it expires or reaches 20 exports."
                                         }
                                     }
                                 }

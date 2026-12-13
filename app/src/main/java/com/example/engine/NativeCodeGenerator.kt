@@ -9,9 +9,16 @@ object NativeCodeGenerator {
 
     fun generateManifestXml(project: AppProject): String {
         val hardenBackup = "NO_CLEARTEXT_BACKUP" in project.securityOptions
+        val htmlUsesNetwork = project.htmlContent.contains("https://", ignoreCase = true) ||
+            project.htmlContent.contains("http://", ignoreCase = true) ||
+            project.htmlContent.contains("gs://", ignoreCase = true) ||
+            project.htmlContent.contains("firebase", ignoreCase = true) ||
+            project.htmlContent.contains("fetch(", ignoreCase = true)
         val needsLiveNetwork = project.sourceLanguage == SourceLanguage.WEBVIEW_URL ||
-            project.phpEndpointUrl.trim().isNotEmpty()
-        val explicitHttpUrl = project.phpEndpointUrl.trim().startsWith("http://", ignoreCase = true)
+            project.phpEndpointUrl.trim().isNotEmpty() ||
+            htmlUsesNetwork
+        val explicitHttpUrl = project.phpEndpointUrl.trim().startsWith("http://", ignoreCase = true) ||
+            project.htmlContent.contains("http://", ignoreCase = true)
         val allowCleartext = !hardenBackup || explicitHttpUrl
 
         val hasCustomNotifs = project.notificationConfig.enabled &&
@@ -403,18 +410,20 @@ object SecurityShield {
                         settings.loadWithOverviewMode = false
                         settings.allowFileAccess = true
                         settings.allowContentAccess = true
+                        settings.allowFileAccessFromFileURLs = true
+                        settings.allowUniversalAccessFromFileURLs = true
+                        settings.loadsImagesAutomatically = true
+                        settings.blockNetworkImage = false
+                        settings.blockNetworkLoads = false
                         settings.mediaPlaybackRequiresUserGesture = false
-                        settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                        settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                         settings.setSupportZoom(false)
                         addJavascriptInterface(AppBridge(wv), "HopeNative")
                         webChromeClient = android.webkit.WebChromeClient()
                         webViewClient = object : android.webkit.WebViewClient() {
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 super.onPageFinished(view, url)
-                                view?.evaluateJavascript(
-                                    "(function(){window.__fsnDbConnected=${'$'}dbConnected;window.dispatchEvent(new CustomEvent('faysalDatabaseConnected',{detail:{connected:${'$'}dbConnected}}));})();",
-                                    null
-                                )
+                                view?.evaluateJavascript(buildImageAndDbInitJs(dbConnected), null)
                             }
 
                             override fun shouldInterceptRequest(
@@ -472,9 +481,15 @@ object SecurityShield {
         return """
 package ${project.packageName}
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Telephony
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
@@ -501,6 +516,70 @@ class MainActivity : ComponentActivity() {
     private val declaredRuntimePermissions = $permArrayLiteral
     private var activeWebView: WebView? = null
     private var dbConnected: Boolean = ${!askDbOnLaunch}
+    private var smsReceiver: BroadcastReceiver? = null
+
+    private fun buildImageAndDbInitJs(connected: Boolean): String = ${"\"\"\""}
+        (function(){
+          var head=document.head||document.documentElement;
+          if(!document.querySelector('meta[name=referrer]')){var m=document.createElement('meta');m.name='referrer';m.content='no-referrer';head.appendChild(m);}
+          function norm(u){
+            if(!u||typeof u!=='string')return u;u=u.trim();
+            if(!u||u.indexOf('data:')===0||u.indexOf('blob:')===0)return u;
+            if(u.indexOf('//')===0)return 'https:'+u;
+            if(u.indexOf('gs://')===0){var r=u.slice(5),i=r.indexOf('/');if(i>0)return 'https://firebasestorage.googleapis.com/v0/b/'+r.slice(0,i)+'/o/'+encodeURIComponent(r.slice(i+1))+'?alt=media';}
+            var dm=u.match(/^https?:\/\/drive\.google\.com\/(?:file\/d\/|open\?id=|uc\?id=)([a-zA-Z0-9_-]+)/i);
+            if(dm&&dm[1])return 'https://lh3.googleusercontent.com/d/'+dm[1];
+            return u;
+          }
+          function fixImg(img){
+            if(!img||img.nodeName!=='IMG')return;
+            if(!img.referrerPolicy)img.referrerPolicy='no-referrer';
+            if(img.hasAttribute('crossorigin'))img.removeAttribute('crossorigin');
+            var s=img.getAttribute('src')||img.getAttribute('data-src')||'';
+            var f=norm(s);if(f&&f!==img.getAttribute('src'))img.setAttribute('src',f);
+            if(!img.__fsnErr){img.__fsnErr=true;img.addEventListener('error',function(){if(img.__fsnRet)return;img.__fsnRet=true;img.referrerPolicy='no-referrer';img.removeAttribute('crossorigin');var ru=norm(img.getAttribute('src')||img.getAttribute('data-src')||'');if(ru)img.setAttribute('src',ru);});}
+          }
+          document.querySelectorAll('img').forEach(fixImg);
+          if(!window.__fsnImgObs&&typeof MutationObserver!=='undefined'){
+            window.__fsnImgObs=new MutationObserver(function(ms){ms.forEach(function(m){if(m.type==='attributes'&&m.target&&m.target.nodeName==='IMG')fixImg(m.target);if(m.addedNodes)m.addedNodes.forEach(function(n){if(n&&n.nodeType===1){if(n.nodeName==='IMG')fixImg(n);else if(n.querySelectorAll)n.querySelectorAll('img').forEach(fixImg);}});});});
+            if(document.documentElement)window.__fsnImgObs.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src','data-src']});
+          }
+          window.__fsnDbConnected=${'$'}connected;
+          window.dispatchEvent(new CustomEvent('faysalDatabaseConnected',{detail:{connected:${'$'}connected}}));
+        })();
+    ${"\"\"\""}.trimIndent()
+
+    private fun registerIncomingSmsListenerIfGranted() {
+        if (smsReceiver != null) return
+        if (checkSelfPermission("android.permission.RECEIVE_SMS") != PackageManager.PERMISSION_GRANTED) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent == null || Telephony.Sms.Intents.SMS_RECEIVED_ACTION != intent.action) return
+                val msgs = Telephony.Sms.Intents.getMessagesFromIntent(intent) ?: return
+                for (msg in msgs) {
+                    val obj = JSONObject().apply {
+                        put("address", msg.displayOriginatingAddress ?: "")
+                        put("body", msg.displayMessageBody ?: "")
+                        put("date", msg.timestampMillis)
+                    }
+                    val json = obj.toString()
+                    activeWebView?.post {
+                        activeWebView?.evaluateJavascript(
+                            "(function(){var m=${'$'}json;window.__fsnLastSms=m;if(typeof window.onFaysalSmsReceived==='function'){try{window.onFaysalSmsReceived(m);}catch(_){}}window.dispatchEvent(new CustomEvent('faysalSmsReceived',{detail:m}));})();",
+                            null
+                        )
+                    }
+                }
+            }
+        }
+        val filter = IntentFilter(Telephony.Sms.Intents.SMS_RECEIVED_ACTION)
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+        } else {
+            registerReceiver(receiver, filter)
+        }
+        smsReceiver = receiver
+    }
 
     inner class AppBridge(private val wv: WebView) {
         @JavascriptInterface
@@ -574,10 +653,12 @@ class MainActivity : ComponentActivity() {
                 ) { results ->
                     val granted = results.count { it.value }
                     statusMsg = "Granted ${'$'}granted/${'$'}{results.size} permissions"
+                    registerIncomingSmsListenerIfGranted()
                     ${if (hasCustomNotifs) "NativeNotificationReceiver.scheduleNext(this@MainActivity)" else ""}
                 }
 
                 LaunchedEffect(Unit) {
+                    registerIncomingSmsListenerIfGranted()
                     val applicable = declaredRuntimePermissions.filter { perm ->
                         when {
                             perm.endsWith(".POST_NOTIFICATIONS") ||
@@ -649,6 +730,8 @@ $composeBody
     }
 
     override fun onDestroy() {
+        smsReceiver?.let { runCatching { unregisterReceiver(it) } }
+        smsReceiver = null
         ${if (hasAdminPush) "NativeAdminPushManager.stop()" else ""}
         super.onDestroy()
     }

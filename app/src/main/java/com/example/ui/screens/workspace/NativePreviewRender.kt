@@ -123,10 +123,14 @@ private fun HybridBridgeWebView(
                 settings.layoutAlgorithm = WebSettings.LayoutAlgorithm.NORMAL
                 settings.allowFileAccess = true
                 settings.allowContentAccess = true
+                settings.allowFileAccessFromFileURLs = true
+                settings.allowUniversalAccessFromFileURLs = true
                 settings.loadsImagesAutomatically = true
+                settings.blockNetworkImage = false
+                settings.blockNetworkLoads = false
                 settings.javaScriptCanOpenWindowsAutomatically = true
                 settings.mediaPlaybackRequiresUserGesture = false
-                settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                 settings.setSupportZoom(false)
                 settings.builtInZoomControls = false
                 settings.displayZoomControls = false
@@ -136,7 +140,7 @@ private fun HybridBridgeWebView(
                         super.onPageFinished(view, url)
                         val connectedNow = latestDbConnected
                         view?.evaluateJavascript(
-                            "(function(){var vp=document.querySelector('meta[name=viewport]');if(!vp){vp=document.createElement('meta');vp.name='viewport';vp.content='width=device-width,initial-scale=1.0,viewport-fit=cover';(document.head||document.documentElement).appendChild(vp);}window.__fsnDbConnected=$connectedNow;window.dispatchEvent(new CustomEvent('faysalDatabaseConnected',{detail:{connected:$connectedNow}}));})();",
+                            buildPreviewBootstrapJs(connectedNow),
                             null
                         )
                     }
@@ -251,3 +255,99 @@ private fun HybridBridgeWebView(
         }
     )
 }
+
+private fun buildPreviewBootstrapJs(dbConnected: Boolean): String = """
+    (function(){
+      var head = document.head || document.documentElement;
+      var vp = document.querySelector('meta[name=viewport]');
+      if (!vp) {
+        vp = document.createElement('meta');
+        vp.name = 'viewport';
+        vp.content = 'width=device-width,initial-scale=1.0,viewport-fit=cover';
+        head.appendChild(vp);
+      }
+      var refMeta = document.querySelector('meta[name=referrer]');
+      if (!refMeta) {
+        refMeta = document.createElement('meta');
+        refMeta.name = 'referrer';
+        refMeta.content = 'no-referrer';
+        head.appendChild(refMeta);
+      }
+      function normalizeImageUrl(raw) {
+        if (!raw || typeof raw !== 'string') return raw;
+        var u = raw.trim();
+        if (!u || u.indexOf('data:') === 0 || u.indexOf('blob:') === 0) return u;
+        if (u.indexOf('//') === 0) return 'https:' + u;
+        if (u.indexOf('gs://') === 0) {
+          var rest = u.slice(5);
+          var slash = rest.indexOf('/');
+          if (slash > 0) {
+            var bucket = rest.slice(0, slash);
+            var objPath = rest.slice(slash + 1);
+            return 'https://firebasestorage.googleapis.com/v0/b/' + bucket + '/o/' + encodeURIComponent(objPath) + '?alt=media';
+          }
+        }
+        var dm = u.match(/^https?:\/\/drive\.google\.com\/(?:file\/d\/|open\?id=|uc\?id=)([a-zA-Z0-9_-]+)/i);
+        if (dm && dm[1]) return 'https://lh3.googleusercontent.com/d/' + dm[1];
+        return u;
+      }
+      function fixImageEl(img) {
+        if (!img || img.nodeName !== 'IMG') return;
+        if (!img.referrerPolicy) img.referrerPolicy = 'no-referrer';
+        if (img.hasAttribute('crossorigin')) img.removeAttribute('crossorigin');
+        var srcAttr = img.getAttribute('src') || '';
+        var dataSrc = img.getAttribute('data-src') || '';
+        var raw = srcAttr || dataSrc;
+        var fixed = normalizeImageUrl(raw);
+        if (fixed && fixed !== srcAttr) img.setAttribute('src', fixed);
+        if (!img.__fsnErrHooked) {
+          img.__fsnErrHooked = true;
+          img.addEventListener('error', function() {
+            if (img.__fsnRetried) return;
+            img.__fsnRetried = true;
+            img.referrerPolicy = 'no-referrer';
+            img.removeAttribute('crossorigin');
+            var retryUrl = normalizeImageUrl(img.getAttribute('src') || img.getAttribute('data-src') || '');
+            if (retryUrl) img.setAttribute('src', retryUrl);
+          });
+        }
+      }
+      function scanTree(root) {
+        if (!root || !root.querySelectorAll) return;
+        var imgs = root.querySelectorAll('img');
+        for (var i = 0; i < imgs.length; i++) fixImageEl(imgs[i]);
+        var els = root.querySelectorAll('[style*="gs://"],[style*="//"]');
+        for (var j = 0; j < els.length; j++) {
+          var bg = els[j].style && els[j].style.backgroundImage;
+          if (bg && bg.indexOf('gs://') >= 0) {
+            els[j].style.backgroundImage = bg.replace(/gs:\/\/[^"')]+/g, function(m){ return normalizeImageUrl(m); });
+          }
+        }
+      }
+      scanTree(document);
+      if (!window.__fsnImgObserver && typeof MutationObserver !== 'undefined') {
+        window.__fsnImgObserver = new MutationObserver(function(muts) {
+          for (var i = 0; i < muts.length; i++) {
+            var m = muts[i];
+            if (m.type === 'attributes' && m.target && m.target.nodeName === 'IMG') {
+              fixImageEl(m.target);
+            }
+            if (m.addedNodes) {
+              for (var j = 0; j < m.addedNodes.length; j++) {
+                var n = m.addedNodes[j];
+                if (n && n.nodeType === 1) {
+                  if (n.nodeName === 'IMG') fixImageEl(n);
+                  else scanTree(n);
+                }
+              }
+            }
+          }
+        });
+        if (document.documentElement) {
+          window.__fsnImgObserver.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'data-src'] });
+        }
+      }
+      window.__fsnDbConnected = $dbConnected;
+      window.dispatchEvent(new CustomEvent('faysalDatabaseConnected', { detail: { connected: $dbConnected } }));
+    })();
+""".trimIndent()

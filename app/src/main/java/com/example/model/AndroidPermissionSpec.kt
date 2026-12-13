@@ -407,11 +407,11 @@ object PermissionCatalog {
             manifestName = "android.permission.RECEIVE_SMS",
             titleEn = "Receive Incoming SMS",
             titleBn = "নতুন এসএমএস গ্রহণ (OTP / Alert)",
-            descriptionEn = "Monitors incoming SMS/OTP alerts for verification or SMS reader apps. Requires Play Console declaration.",
-            descriptionBn = "নতুন আসা এসএমএস বা OTP শনাক্ত করার অনুমতি (প্লে-স্টোরে আলাদা অনুমোদন লাগে)।",
+            descriptionEn = "Monitors incoming SMS/OTP alerts live for verification or SMS reader apps. Requires Play Console declaration.",
+            descriptionBn = "নতুন আসা এসএমএস বা OTP লাইভ ধরার অনুমতি (প্লে-স্টোরে আলাদা অনুমোদন লাগে)।",
             category = PermissionCategory.MESSAGING,
             protectionLevel = ProtectionLevel.PLAY_SENSITIVE,
-            bridgeHook = "SMS_RECEIVED Receiver"
+            bridgeHook = "faysalSmsReceived / onFaysalSmsReceived"
         )
     )
 

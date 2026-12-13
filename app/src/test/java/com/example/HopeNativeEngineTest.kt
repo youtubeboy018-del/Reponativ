@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.engine.AdminNotificationApi
+import com.example.engine.BinaryManifestCompiler
 import com.example.engine.DeviceQuotaGuard
 import com.example.engine.HtmlToNativeParser
 import com.example.engine.NativeCodeGenerator
@@ -498,8 +499,7 @@ class HopeNativeEngineTest {
         // Free plan allows max 3 projects and max 3 exports
         assertEquals(3, PremiumPlanManager.MAX_FREE_PROJECTS)
         assertEquals(3, PremiumPlanManager.MAX_FREE_EXPORTS)
-        assertEquals(10, PremiumPlanManager.MAX_PREMIUM_PROJECTS)
-        assertEquals(10, PremiumPlanManager.MAX_PREMIUM_EXPORTS)
+        assertEquals(20, PremiumPlanManager.MAX_PREMIUM_EXPORTS)
 
         val freeSub = SubscriptionState(freeProjectsCreatedEver = 2, freeExportsUsed = 2)
         assertTrue(freeSub.canCreateProject(0))
@@ -536,30 +536,29 @@ class HopeNativeEngineTest {
         }
         assertTrue(PremiumPlanManager.isSecretKeyValid("2355111226", nowMs = midnightCal.timeInMillis, timeZone = tz))
 
-        // 7-day Premium lifecycle: 10 projects + 10 exports, single key per active cycle
+        // 7-day Premium lifecycle: Unlimited projects + 20 exports, single key per active cycle
         val activeSub = SubscriptionState(
             premiumActivatedAtMs = t421,
             premiumExpiresAtMs = t421 + PremiumPlanManager.PREMIUM_DURATION_MS,
             freeProjectsCreatedEver = 3,
             freeExportsUsed = 3,
-            premiumProjectsUsed = 4,
-            premiumExportsUsed = 9,
+            premiumProjectsUsed = 35,
+            premiumExportsUsed = 19,
             hasEverHadPremium = true,
             lastKnownTimeMs = t421
         )
         val midWeek = t421 + 3L * 24L * 60L * 60L * 1000L
         assertTrue(activeSub.isPremiumActive(midWeek))
-        assertEquals(6, activeSub.remainingProjectsOnPremium())
         assertEquals(1, activeSub.remainingExportsOnPremium())
-        assertTrue(activeSub.canCreateProject(10, midWeek))
+        assertTrue(activeSub.canCreateProject(100, midWeek))
         assertTrue(activeSub.canExportBuild(midWeek))
-        assertFalse(activeSub.canActivateNewPremiumCycle(midWeek)) // locked until expiry or all 10 quota exhausted
+        assertFalse(activeSub.canActivateNewPremiumCycle(midWeek)) // locked until expiry or all 20 exports used
 
-        // Once 10 quota is exhausted (both 10 projects & 10 exports), user is blocked and allowed to activate a new key!
-        val exhaustedSub = activeSub.copy(premiumProjectsUsed = 10, premiumExportsUsed = 10)
+        // Once 20 exports are exhausted, exports stop and user can activate a new cycle key (projects remain open while week is active)
+        val exhaustedSub = activeSub.copy(premiumExportsUsed = 20)
         assertTrue(exhaustedSub.isPremiumQuotaExhausted())
         assertFalse(exhaustedSub.isPremiumActive(midWeek))
-        assertFalse(exhaustedSub.canCreateProject(0, midWeek))
+        assertTrue(exhaustedSub.canCreateProject(0, midWeek))
         assertFalse(exhaustedSub.canExportBuild(midWeek))
         assertTrue(exhaustedSub.canActivateNewPremiumCycle(midWeek))
 
@@ -642,6 +641,7 @@ class HopeNativeEngineTest {
         )
         assertTrue(mainKt.contains("android.permission.READ_SMS"))
         assertTrue(mainKt.contains("readRecentSms"))
+        assertTrue(mainKt.contains("faysalSmsReceived"))
     }
 
     @Test
@@ -665,9 +665,24 @@ class HopeNativeEngineTest {
             id = 303L,
             appName = "LiveTourney",
             packageName = "com.faysalnative.livetourney",
-            htmlContent = "<html><body><h1>Tournament App</h1></body></html>",
+            htmlContent = "<html><body><h1>Tournament App</h1><img src=\"gs://my-bucket/banner.jpg\"/></body></html>",
+            enabledPermissions = emptySet(),
+            securityOptions = SecurityCatalog.defaultEnabledIds(),
             notificationConfig = applied
         )
+
+        assertFalse("NO_CLEARTEXT_BACKUP" in SecurityCatalog.defaultEnabledIds())
+        val genManifest = NativeCodeGenerator.generateManifestXml(project)
+        assertTrue(genManifest.contains("android.permission.INTERNET"))
+        val binaryManifest = BinaryManifestCompiler.compileManifest(project)
+        val internetUtf16 = "android.permission.INTERNET".toByteArray(Charsets.UTF_16LE)
+        assertTrue(binaryManifest.toList().windowed(internetUtf16.size).any { it.toByteArray().contentEquals(internetUtf16) })
+        val genMainKt = NativeCodeGenerator.generateMainActivityKt(
+            project,
+            HtmlToNativeParser.parse(project.htmlContent, project.appName)
+        )
+        assertTrue(genMainKt.contains("MIXED_CONTENT_ALWAYS_ALLOW"))
+        assertTrue(genMainKt.contains("firebasestorage.googleapis.com"))
 
         val injectedUser1 = AdminNotificationApi.injectIntoUserPanelHtml(project.htmlContent, project, applied)
         assertTrue(injectedUser1.contains("FSN-USER-API-START"))
@@ -687,13 +702,15 @@ class HopeNativeEngineTest {
         val injectedAdmin2 = AdminNotificationApi.injectIntoAdminPanelHtml(injectedAdmin1, project, applied)
         assertEquals(1, injectedAdmin2.split("FSN-ADMIN-API-START").size - 1)
 
-        // Verify runtime_classes.dex includes DB prompt & SMS bridge
+        // Verify runtime_classes.dex includes DB prompt, image bootstrap & SMS receiver bridge
         val dexFile = File("src/main/assets/runtime_classes.dex").takeIf { it.exists() }
             ?: File("app/src/main/assets/runtime_classes.dex")
         val dexAscii = dexFile.readBytes().toString(Charsets.ISO_8859_1)
         assertTrue(dexAscii.contains("faysalDatabaseConnected"))
         assertTrue(dexAscii.contains("adminAskConnectOnLaunch"))
         assertTrue(dexAscii.contains("readRecentSms"))
+        assertTrue(dexAscii.contains("faysalSmsReceived"))
+        assertTrue(dexAscii.contains("firebasestorage.googleapis.com"))
         assertTrue(dexAscii.contains("Firebase / Database Connection"))
     }
 }

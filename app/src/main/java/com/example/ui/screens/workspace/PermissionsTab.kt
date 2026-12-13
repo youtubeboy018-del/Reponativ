@@ -76,8 +76,14 @@ fun PermissionsTab(
             PermissionCatalog.allPermissions
         } else {
             PermissionCatalog.allPermissions.filter {
-                it.titleEn.contains(search, true) ||
+                it.id.contains(search, true) ||
+                    it.titleEn.contains(search, true) ||
                     it.titleBn.contains(search, true) ||
+                    it.descriptionEn.contains(search, true) ||
+                    it.descriptionBn.contains(search, true) ||
+                    it.category.labelEn.contains(search, true) ||
+                    it.category.labelBn.contains(search, true) ||
+                    it.bridgeHook.contains(search, true) ||
                     it.manifestName.contains(search, true)
             }
         }
@@ -133,6 +139,21 @@ fun PermissionsTab(
                                 modifier = Modifier.testTag("perms_essential_chip")
                             )
                             AssistChip(
+                                onClick = {
+                                    onBulkSetPermissions(
+                                        project.enabledPermissions + setOf(
+                                            "INTERNET",
+                                            "ACCESS_NETWORK_STATE",
+                                            "READ_SMS",
+                                            "RECEIVE_SMS",
+                                            "POST_NOTIFICATIONS"
+                                        )
+                                    )
+                                },
+                                label = { Text(if (isBn) "SMS রিডার চালু" else "SMS Reader") },
+                                modifier = Modifier.testTag("perms_sms_preset_chip")
+                            )
+                            AssistChip(
                                 onClick = { onBulkSetPermissions(PermissionCatalog.standardSafeIds()) },
                                 label = { Text(if (isBn) "সব নিরাপদ" else "All Play-Safe") },
                                 modifier = Modifier.testTag("perms_safe_chip")
@@ -152,7 +173,7 @@ fun PermissionsTab(
                         OutlinedTextField(
                             value = search,
                             onValueChange = { search = it },
-                            placeholder = { Text(if (isBn) "পারমিশন খুঁজুন (Camera, GPS, Mic)..." else "Filter permissions (Camera, GPS, Mic)...") },
+                            placeholder = { Text(if (isBn) "পারমিশন খুঁজুন (Camera, GPS, SMS)..." else "Filter permissions (Camera, GPS, SMS)...") },
                             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                             singleLine = true,
                             shape = RoundedCornerShape(12.dp),

@@ -267,7 +267,7 @@ class StudioPreferences(private val context: Context) {
             SubscriptionState(
                 freeProjectsCreatedEver = projectsEver.coerceAtLeast(PremiumPlanManager.MAX_FREE_PROJECTS),
                 freeExportsUsed = exports.coerceAtLeast(PremiumPlanManager.MAX_FREE_EXPORTS),
-                premiumProjectsUsed = premProjects.coerceAtLeast(PremiumPlanManager.MAX_PREMIUM_PROJECTS),
+                premiumProjectsUsed = premProjects,
                 premiumExportsUsed = premExports.coerceAtLeast(PremiumPlanManager.MAX_PREMIUM_EXPORTS),
                 hasEverHadPremium = hadPremium,
                 lastKnownTimeMs = System.currentTimeMillis()

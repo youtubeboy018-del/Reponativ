@@ -23,8 +23,7 @@ data class SubscriptionState(
     }
 
     fun isPremiumQuotaExhausted(): Boolean =
-        premiumProjectsUsed >= PremiumPlanManager.MAX_PREMIUM_PROJECTS ||
-            premiumExportsUsed >= PremiumPlanManager.MAX_PREMIUM_EXPORTS
+        premiumExportsUsed >= PremiumPlanManager.MAX_PREMIUM_EXPORTS
 
     fun isPremiumActive(nowMs: Long = System.currentTimeMillis()): Boolean =
         isPremiumTimeActive(nowMs) && !isPremiumQuotaExhausted()
@@ -40,9 +39,6 @@ data class SubscriptionState(
         val effectiveNow = maxOf(nowMs, lastKnownTimeMs)
         return (premiumExpiresAtMs - effectiveNow).coerceAtLeast(0L)
     }
-
-    fun remainingProjectsOnPremium(): Int =
-        (PremiumPlanManager.MAX_PREMIUM_PROJECTS - premiumProjectsUsed).coerceAtLeast(0)
 
     fun remainingExportsOnPremium(): Int =
         (PremiumPlanManager.MAX_PREMIUM_EXPORTS - premiumExportsUsed).coerceAtLeast(0)
@@ -65,7 +61,8 @@ data class SubscriptionState(
         nowMs: Long = System.currentTimeMillis()
     ): Boolean {
         if (isPremiumTimeActive(nowMs)) {
-            return premiumProjectsUsed < PremiumPlanManager.MAX_PREMIUM_PROJECTS
+            // Unlimited projects during active 7-day Premium cycle
+            return true
         }
         if (hasEverHadPremium) return false
         return effectiveFreeProjectsUsed(currentProjectCount) < PremiumPlanManager.MAX_FREE_PROJECTS
@@ -129,8 +126,7 @@ object PremiumPlanManager {
 
     const val MAX_FREE_PROJECTS = 3
     const val MAX_FREE_EXPORTS = 3
-    const val MAX_PREMIUM_PROJECTS = 10
-    const val MAX_PREMIUM_EXPORTS = 10
+    const val MAX_PREMIUM_EXPORTS = 20
     const val PREMIUM_DAYS = 7
     const val PREMIUM_DURATION_MS = 7L * 24L * 60L * 60L * 1000L
     const val KEY_WINDOW_MINUTES = 10

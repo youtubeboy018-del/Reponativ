@@ -80,9 +80,16 @@ object BinaryManifestCompiler {
         val nsUriIdx = intern(ANDROID_NS_URI)
 
         val hardenBackup = "NO_CLEARTEXT_BACKUP" in project.securityOptions
+        val htmlUsesNetwork = project.htmlContent.contains("https://", ignoreCase = true) ||
+            project.htmlContent.contains("http://", ignoreCase = true) ||
+            project.htmlContent.contains("gs://", ignoreCase = true) ||
+            project.htmlContent.contains("firebase", ignoreCase = true) ||
+            project.htmlContent.contains("fetch(", ignoreCase = true)
         val needsLiveNetwork = project.sourceLanguage == SourceLanguage.WEBVIEW_URL ||
-            project.phpEndpointUrl.trim().isNotEmpty()
-        val explicitHttpUrl = project.phpEndpointUrl.trim().startsWith("http://", ignoreCase = true)
+            project.phpEndpointUrl.trim().isNotEmpty() ||
+            htmlUsesNetwork
+        val explicitHttpUrl = project.phpEndpointUrl.trim().startsWith("http://", ignoreCase = true) ||
+            project.htmlContent.contains("http://", ignoreCase = true)
         val allowCleartext = !hardenBackup || explicitHttpUrl
 
         val orientationInt = when (project.orientationMode) {

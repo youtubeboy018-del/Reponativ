@@ -270,7 +270,7 @@ fun ProjectsScreen(
                             Text(
                                 text = when {
                                     isPremiumActive -> strings.planPremiumTitle
-                                    isQuotaExhausted -> if (isBn) "১০টি লিমিট শেষ" else "10-Limit Complete"
+                                    isQuotaExhausted -> if (isBn) "২০টি এক্সপোর্ট শেষ" else "20 Exports Used"
                                     isExpired -> strings.planExpiredTitle
                                     else -> strings.planFreeTitle
                                 },
@@ -281,14 +281,14 @@ fun ProjectsScreen(
                                 text = when {
                                     isPremiumActive -> PremiumPlanManager.formatRemainingDuration(subscription.remainingMillis(), isBn) +
                                         (if (isBn) {
-                                            " • প্রজেক্ট ${subscription.premiumProjectsUsed}/${PremiumPlanManager.MAX_PREMIUM_PROJECTS} • এক্সপোর্ট ${subscription.premiumExportsUsed}/${PremiumPlanManager.MAX_PREMIUM_EXPORTS}"
+                                            " • আনলিমিটেড প্রজেক্ট • এক্সপোর্ট ${subscription.premiumExportsUsed}/${PremiumPlanManager.MAX_PREMIUM_EXPORTS}"
                                         } else {
-                                            " • ${subscription.premiumProjectsUsed}/${PremiumPlanManager.MAX_PREMIUM_PROJECTS} • ${subscription.premiumExportsUsed}/${PremiumPlanManager.MAX_PREMIUM_EXPORTS}"
+                                            " • Unlimited Projects • ${subscription.premiumExportsUsed}/${PremiumPlanManager.MAX_PREMIUM_EXPORTS} Exports"
                                         })
                                     isQuotaExhausted -> if (isBn) {
-                                        "প্রজেক্ট ${subscription.premiumProjectsUsed}/১০, এক্সপোর্ট ${subscription.premiumExportsUsed}/১০ • নতুন কী দিন"
+                                        "এক্সপোর্ট ${subscription.premiumExportsUsed}/২০ পূর্ণ • রিনিউ করতে নতুন কী দিন"
                                     } else {
-                                        "10-limit complete (${subscription.premiumProjectsUsed}/10 • ${subscription.premiumExportsUsed}/10) • Renew"
+                                        "20-export limit complete (${subscription.premiumExportsUsed}/20) • Renew"
                                     }
                                     isExpired -> if (isBn) {
                                         "ফ্রি মোড (আগের প্রজেক্ট সেভ আছে) • রিনিউ করুন"

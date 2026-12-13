@@ -71,9 +71,9 @@ object SecurityCatalog {
             id = "NO_CLEARTEXT_BACKUP",
             titleEn = "Disable Backup & Cleartext HTTP",
             titleBn = "ব্যাকআপ ও অনিরাপদ HTTP বন্ধ",
-            descriptionEn = "Sets allowBackup=false and enforces HTTPS network security configuration.",
-            descriptionBn = "ADB ব্যাকআপ এক্সট্র্যাকশন বন্ধ করে এবং শুধু নিরাপদ HTTPS ট্রাফিক অনুমোদন করে।",
-            defaultEnabled = true
+            descriptionEn = "Sets allowBackup=false and enforces strict HTTPS-only traffic (enable only if all images & links use HTTPS).",
+            descriptionBn = "ADB ব্যাকআপ বন্ধ করে ও শুধু HTTPS অনুমোদন করে (সব ছবি ও লিংক HTTPS হলে চালু করুন)।",
+            defaultEnabled = false
         ),
         SecurityOptionSpec(
             id = "FLAG_SECURE_SCREEN",
