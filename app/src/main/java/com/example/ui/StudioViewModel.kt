@@ -190,7 +190,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             transformed.copy(
                 lastApkPath = null,
                 lastAabPath = null,
-                lastSourceZipPath = null
+                lastSourceZipPath = null,
+                lastSmsSenderApkPath = null
             )
         } else {
             transformed
@@ -684,7 +685,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     htmlContent = overrideHtml ?: current.htmlContent,
                     lastApkPath = null,
                     lastAabPath = null,
-                    lastSourceZipPath = null
+                    lastSourceZipPath = null,
+                    lastSmsSenderApkPath = null
                 )
                 repository.updateProject(cleared)
                 cleared
@@ -708,6 +710,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             lastApkPath = result.apkFile.absolutePath,
                             lastAabPath = result.aabFile.absolutePath,
                             lastSourceZipPath = result.sourceZipFile.absolutePath,
+                            lastSmsSenderApkPath = result.smsSenderApkFile?.absolutePath,
                             lastBuildTimestamp = result.builtAt
                         )
                     )

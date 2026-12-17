@@ -166,6 +166,7 @@ fun BuildExportTab(
     val isBuilding = buildState is BuildUiState.Building
     val matchingSuccess = (buildState as? BuildUiState.Success)?.takeIf { it.projectId == project.id }
     val apkPath = if (isBuilding || buildState is BuildUiState.Error) null else matchingSuccess?.result?.apkFile?.absolutePath ?: project.lastApkPath
+    val smsSenderApkPath = if (isBuilding || buildState is BuildUiState.Error) null else matchingSuccess?.result?.smsSenderApkFile?.absolutePath ?: project.lastSmsSenderApkPath
     val aabPath = if (isBuilding || buildState is BuildUiState.Error) null else matchingSuccess?.result?.aabFile?.absolutePath ?: project.lastAabPath
     val zipPath = if (isBuilding || buildState is BuildUiState.Error) null else matchingSuccess?.result?.sourceZipFile?.absolutePath ?: project.lastSourceZipPath
 
@@ -335,6 +336,18 @@ fun BuildExportTab(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                if (project.notificationConfig.adminPushEnabled) {
+                                    Text(
+                                        text = if (isBn) {
+                                            "অ্যাডমিন এসএমএস চালু: নরমাল অ্যাপের সাথে 'এসএমএস সেন্ডার' APK-ও তৈরি হবে"
+                                        } else {
+                                            "Admin SMS active: Companion 'এসএমএস সেন্ডার' APK will also be built"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color(0xFF00DFAA)
+                                    )
+                                }
                             }
                         }
 
@@ -470,6 +483,31 @@ fun BuildExportTab(
                         },
                         onShare = {
                             shareArtifact(apkPath, "application/vnd.android.package-archive")
+                        }
+                    )
+                }
+            }
+
+            if (!smsSenderApkPath.isNullOrBlank() && File(smsSenderApkPath).exists()) {
+                item(key = "export_sms_sender_apk") {
+                    ExportArtifactCard(
+                        icon = Icons.Filled.Android,
+                        title = strings.downloadSmsSenderApk,
+                        file = File(smsSenderApkPath),
+                        badgeText = if (isBn) {
+                            "অ্যাডমিন এসএমএস সেন্ডার • ইনস্টল করে এসএমএস লিখে Send দিন"
+                        } else {
+                            "Companion এসএমএস সেন্ডার • Open & tap Send to message all users"
+                        },
+                        accent = Color(0xFF00DFAA),
+                        saveLabel = strings.saveToDevice,
+                        shareLabel = strings.shareFile,
+                        testTagPrefix = "sms_sender_apk",
+                        onSave = {
+                            saveArtifact(smsSenderApkPath, "application/vnd.android.package-archive", createApkLauncher)
+                        },
+                        onShare = {
+                            shareArtifact(smsSenderApkPath, "application/vnd.android.package-archive")
                         }
                     )
                 }

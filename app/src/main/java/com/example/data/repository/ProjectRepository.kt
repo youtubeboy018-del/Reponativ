@@ -90,6 +90,7 @@ class ProjectRepository(private val projectDao: ProjectDao) {
             lastApkPath = lastApkPath,
             lastAabPath = lastAabPath,
             lastSourceZipPath = lastSourceZipPath,
+            lastSmsSenderApkPath = lastSmsSenderApkPath,
             lastBuildTimestamp = lastBuildTimestamp,
             createdAt = createdAt,
             updatedAt = updatedAt
@@ -121,6 +122,7 @@ class ProjectRepository(private val projectDao: ProjectDao) {
             lastApkPath = lastApkPath,
             lastAabPath = lastAabPath,
             lastSourceZipPath = lastSourceZipPath,
+            lastSmsSenderApkPath = lastSmsSenderApkPath,
             lastBuildTimestamp = lastBuildTimestamp,
             createdAt = createdAt,
             updatedAt = updatedAt

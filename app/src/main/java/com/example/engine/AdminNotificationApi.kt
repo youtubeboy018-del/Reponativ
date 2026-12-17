@@ -82,13 +82,92 @@ object AdminNotificationApi {
         return if (query.isNotEmpty()) "$resolvedPath?$query" else resolvedPath
     }
 
-    /**
-     * Parses any API code pasted by the user:
-     * - Firebase RTDB URL (`https://xxx.firebaseio.com` or `https://xxx.firebasedatabase.app`)
-     * - Firebase config snippet containing `databaseURL: "https://..."`
-     * - Faysal Native API Config JSON (`endpoint`, `channelId`, `apiSecret`)
-     * - Plain HTTPS API endpoint URL
-     */
+    private fun extractFirebaseEndpointCandidate(rawInput: String): Triple<String?, String?, String?> {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) return Triple(null, null, null)
+
+        var extractedUrl: String? = null
+        var extractedChannel: String? = null
+        var extractedSecret: String? = null
+
+        val parsedJson = runCatching { Json.parseToJsonElement(trimmed).jsonObject }.getOrNull()
+        if (parsedJson != null) {
+            val projectInfo = runCatching { parsedJson["project_info"]?.jsonObject }.getOrNull()
+            val ep = parsedJson["endpoint"]?.jsonPrimitive?.contentOrNull
+                ?: parsedJson["pollUrl"]?.jsonPrimitive?.contentOrNull
+                ?: parsedJson["databaseURL"]?.jsonPrimitive?.contentOrNull
+                ?: parsedJson["databaseUrl"]?.jsonPrimitive?.contentOrNull
+                ?: parsedJson["firebase_url"]?.jsonPrimitive?.contentOrNull
+                ?: projectInfo?.get("firebase_url")?.jsonPrimitive?.contentOrNull
+            if (!ep.isNullOrBlank()) {
+                extractedUrl = ep.trim()
+                    .removeSuffix("/json?poll=1")
+                    .removeSuffix("/sse")
+            } else {
+                val projId = parsedJson["projectId"]?.jsonPrimitive?.contentOrNull?.trim()
+                    ?: parsedJson["project_id"]?.jsonPrimitive?.contentOrNull?.trim()
+                    ?: projectInfo?.get("project_id")?.jsonPrimitive?.contentOrNull?.trim()
+                if (!projId.isNullOrBlank() && projId.matches(Regex("^[a-zA-Z0-9-]+$"))) {
+                    extractedUrl = "https://$projId-default-rtdb.firebaseio.com"
+                }
+            }
+            extractedChannel = parsedJson["channelId"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            extractedSecret = parsedJson["apiSecret"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        } else {
+            val dbUrlMatch = Regex("""(?:databaseURL|firebase_url)\s*[:=]\s*["'](https://[^"'\s]+)["']""", RegexOption.IGNORE_CASE)
+                .find(trimmed)?.groupValues?.getOrNull(1)
+            val httpsMatch = dbUrlMatch ?: Regex("""https://[^\s"'<>`]+""").find(trimmed)?.value
+            if (!httpsMatch.isNullOrBlank()) {
+                extractedUrl = httpsMatch.trim().trimEnd(',', ';')
+            } else {
+                val projectIdMatch = Regex("""(?:projectId|project_id)\s*[:=]\s*["']([a-zA-Z0-9-]+)["']""", RegexOption.IGNORE_CASE)
+                    .find(trimmed)?.groupValues?.getOrNull(1)
+                    ?: Regex("""authDomain\s*[:=]\s*["']([a-zA-Z0-9-]+)\.(?:firebaseapp\.com|web\.app)["']""", RegexOption.IGNORE_CASE)
+                        .find(trimmed)?.groupValues?.getOrNull(1)
+                if (!projectIdMatch.isNullOrBlank()) {
+                    extractedUrl = "https://$projectIdMatch-default-rtdb.firebaseio.com"
+                }
+            }
+            extractedChannel = Regex("""channelId\s*[:=]\s*["']([^"'\s]+)["']""").find(trimmed)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+            extractedSecret = Regex("""apiSecret\s*[:=]\s*["']([^"'\s]+)["']""").find(trimmed)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+        }
+
+        return Triple(extractedUrl, extractedChannel, extractedSecret)
+    }
+
+    fun validateFirebaseCodeInput(rawInput: String, isBn: Boolean = true): Result<String> {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) {
+            return Result.failure(
+                IllegalArgumentException(
+                    if (isBn) "আগে আপনার ফায়ারবেস কোড বা URL দিন" else "Please enter your Firebase URL or config code"
+                )
+            )
+        }
+        val (candidateUrl, _, _) = extractFirebaseEndpointCandidate(trimmed)
+        if (candidateUrl.isNullOrBlank()) {
+            return Result.failure(
+                IllegalArgumentException(
+                    if (isBn) {
+                        "সঠিক ফায়ারবেস URL (https://...firebaseio.com) বা firebaseConfig কোড দিন"
+                    } else {
+                        "Enter a valid Firebase Database URL (https://...firebaseio.com) or firebaseConfig snippet"
+                    }
+                )
+            )
+        }
+        val check = validateCustomEndpoint(candidateUrl)
+        if (check.isFailure) {
+            return Result.failure(
+                IllegalArgumentException(
+                    check.exceptionOrNull()?.message
+                        ?: if (isBn) "সঠিক HTTPS ফায়ারবেস URL দিন" else "Valid HTTPS Firebase URL required"
+                )
+            )
+        }
+        return Result.success(candidateUrl)
+    }
+
     fun applyPastedApiCodeToConfig(
         config: CustomNotificationConfig,
         rawInput: String
@@ -103,41 +182,15 @@ object AdminNotificationApi {
         var nextChannel = ensured.adminChannelId
         var nextSecret = ensured.adminApiSecret
 
-        // 1. Try JSON object (Faysal API JSON or Firebase config JSON)
-        val parsedJson = runCatching { Json.parseToJsonElement(trimmed).jsonObject }.getOrNull()
-        if (parsedJson != null) {
-            val ep = parsedJson["endpoint"]?.jsonPrimitive?.contentOrNull
-                ?: parsedJson["pollUrl"]?.jsonPrimitive?.contentOrNull
-                ?: parsedJson["databaseURL"]?.jsonPrimitive?.contentOrNull
-                ?: parsedJson["databaseUrl"]?.jsonPrimitive?.contentOrNull
-            if (!ep.isNullOrBlank()) {
-                val base = ep.trim()
-                    .removeSuffix("/json?poll=1")
-                    .removeSuffix("/sse")
-                if (validateCustomEndpoint(base).isSuccess) {
-                    nextEndpoint = base
-                }
-            }
-            parsedJson["channelId"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let {
-                nextChannel = it
-            }
-            parsedJson["apiSecret"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let {
-                nextSecret = it
-            }
-        } else {
-            // 2. Regex extract databaseURL or any https:// URL from pasted JS/text snippet
-            val dbUrlMatch = Regex("""databaseURL\s*[:=]\s*["'](https://[^"'\s]+)["']""", RegexOption.IGNORE_CASE)
-                .find(trimmed)?.groupValues?.getOrNull(1)
-            val httpsMatch = dbUrlMatch ?: Regex("""https://[^\s"'<>`]+""").find(trimmed)?.value
-            if (!httpsMatch.isNullOrBlank() && validateCustomEndpoint(httpsMatch).isSuccess) {
-                nextEndpoint = httpsMatch.trim()
-            }
-            Regex("""channelId\s*[:=]\s*["']([^"'\s]+)["']""").find(trimmed)?.groupValues?.getOrNull(1)?.let {
-                if (it.isNotBlank()) nextChannel = it.trim()
-            }
-            Regex("""apiSecret\s*[:=]\s*["']([^"'\s]+)["']""").find(trimmed)?.groupValues?.getOrNull(1)?.let {
-                if (it.isNotBlank()) nextSecret = it.trim()
-            }
+        val (extractedUrl, extractedChannel, extractedSecret) = extractFirebaseEndpointCandidate(trimmed)
+        if (!extractedUrl.isNullOrBlank() && validateCustomEndpoint(extractedUrl).isSuccess) {
+            nextEndpoint = extractedUrl
+        }
+        if (!extractedChannel.isNullOrBlank()) {
+            nextChannel = extractedChannel
+        }
+        if (!extractedSecret.isNullOrBlank()) {
+            nextSecret = extractedSecret
         }
 
         return ensured.copy(
@@ -503,6 +556,265 @@ object AdminNotificationApi {
       }
     }
     btnEl.addEventListener("click", sendEncryptedPush);
+  })();
+  </script>
+</body>
+</html>
+        """.trimIndent()
+    }
+
+    /**
+     * Generates the standalone HTML5 app packaged inside the companion "এসএমএস সেন্ডার" APK.
+     * Pre-baked with the exact same Firebase endpoint & HMAC-SHA256 secret as the user app
+     * so typing an SMS and tapping Send delivers to all connected user app installs immediately.
+     */
+    fun generateSmsSenderAppHtml(
+        targetProject: AppProject,
+        config: CustomNotificationConfig,
+        endpoint: String = resolveEndpoint(ensureCredentials(config)),
+        isBn: Boolean = true
+    ): String {
+        val ensured = ensureCredentials(config)
+        val finalEndpoint = endpoint.ifBlank { resolveEndpoint(ensured) }
+        val isFirebase = isFirebaseDatabaseEndpoint(finalEndpoint)
+        val defaultSender = ensured.senderName.ifBlank { targetProject.appName }
+        val targetAppEsc = escapeHtml(targetProject.appName)
+        val hostLabel = runCatching { URI(finalEndpoint).host ?: finalEndpoint }.getOrDefault(finalEndpoint)
+        val hostEsc = escapeHtml(hostLabel)
+        val endpointJs = quoteJsonString(finalEndpoint)
+        val secretJs = quoteJsonString(ensured.adminApiSecret)
+        val senderJs = quoteJsonString(defaultSender)
+        val historyKeyJs = quoteJsonString("fsn_sms_sent_${ensured.adminChannelId}")
+
+        return """
+<!DOCTYPE html>
+<html lang="${if (isBn) "bn" else "en"}">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+  <title>এসএমএস সেন্ডার</title>
+  <style>
+    :root {
+      --bg:#090e15;
+      --surface:#121b26;
+      --surface2:#0c131d;
+      --border:#233246;
+      --accent:#00dfaa;
+      --accentText:#02261c;
+      --text:#f0f6fc;
+      --muted:#91a4ba;
+      --danger:#ff6b72;
+    }
+    * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+    html, body { margin:0; padding:0; min-height:100%; background:var(--bg); color:var(--text); }
+    .wrap { max-width:520px; margin:0 auto; padding:16px 16px 28px; display:flex; flex-direction:column; gap:14px; }
+    .hero {
+      background:linear-gradient(135deg,#0f2229 0%,#121b26 60%,#162436 100%);
+      border:1px solid rgba(0,223,170,.38);
+      border-radius:18px;
+      padding:16px;
+    }
+    .pill {
+      display:inline-flex; align-items:center; gap:6px;
+      background:rgba(0,223,170,.14); color:var(--accent);
+      border:1px solid rgba(0,223,170,.32);
+      border-radius:999px; padding:4px 10px; font-size:11px; font-weight:700;
+      margin-bottom:8px;
+    }
+    .dot { width:7px; height:7px; border-radius:50%; background:var(--accent); display:inline-block; }
+    h1 { margin:0 0 4px; font-size:21px; font-weight:800; letter-spacing:-.2px; }
+    .sub { margin:0; font-size:13px; color:var(--muted); line-height:1.45; }
+    .target { margin-top:8px; font-size:12px; color:#c8d8ea; background:rgba(255,255,255,.04); border-radius:10px; padding:8px 10px; border:1px solid var(--border); word-break:break-all; }
+    .card {
+      background:var(--surface);
+      border:1px solid var(--border);
+      border-radius:18px;
+      padding:16px;
+      display:flex;
+      flex-direction:column;
+      gap:12px;
+    }
+    label { display:block; font-size:12px; font-weight:700; color:var(--muted); margin-bottom:5px; }
+    input, textarea {
+      width:100%; background:var(--surface2); color:var(--text);
+      border:1px solid var(--border); border-radius:13px;
+      padding:12px 13px; font-size:15px; outline:none;
+      transition:border-color .15s;
+    }
+    textarea { min-height:128px; resize:vertical; line-height:1.45; }
+    input:focus, textarea:focus { border-color:var(--accent); }
+    .sendBtn {
+      width:100%; min-height:50px; background:var(--accent); color:var(--accentText);
+      border:0; border-radius:14px; padding:13px 16px;
+      font-size:16px; font-weight:800; cursor:pointer;
+      display:flex; align-items:center; justify-content:center; gap:8px;
+    }
+    .sendBtn:disabled { opacity:.6; cursor:not-allowed; }
+    .status {
+      display:none; font-size:13px; font-weight:600; line-height:1.45;
+      padding:10px 12px; border-radius:12px;
+    }
+    .status.ok { display:block; background:rgba(0,223,170,.12); color:var(--accent); border:1px solid rgba(0,223,170,.35); }
+    .status.err { display:block; background:rgba(255,107,114,.12); color:var(--danger); border:1px solid rgba(255,107,114,.35); }
+    .status.info { display:block; background:rgba(145,164,186,.10); color:#d2e0ef; border:1px solid var(--border); }
+    .historyHead { display:flex; align-items:center; justify-content:space-between; }
+    .historyHead h2 { margin:0; font-size:15px; font-weight:700; }
+    .clearBtn { background:transparent; color:var(--muted); border:1px solid var(--border); border-radius:9px; padding:5px 10px; font-size:11px; cursor:pointer; }
+    .histItem {
+      background:var(--surface2); border:1px solid var(--border);
+      border-radius:12px; padding:10px 12px;
+    }
+    .histTitle { font-size:13px; font-weight:700; color:var(--accent); margin-bottom:2px; }
+    .histBody { font-size:13px; color:var(--text); white-space:pre-wrap; word-break:break-word; }
+    .histTime { font-size:11px; color:var(--muted); margin-top:4px; }
+    .empty { font-size:12px; color:var(--muted); margin:0; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="hero">
+      <div class="pill"><span class="dot"></span>${if (isFirebase) "Firebase Connected" else "Live Relay Connected"}</div>
+      <h1>এসএমএস সেন্ডার</h1>
+      <p class="sub">${if (isBn) "এখানে মেসেজ লিখে সেন্ড চাপলেই $targetAppEsc অ্যাপ ব্যবহারকারী সবার ফোনে চলে যাবে।" else "Write a message below and tap Send to deliver instantly to all $targetAppEsc users."}</p>
+      <div class="target">App: <strong>$targetAppEsc</strong> • Server: $hostEsc</div>
+    </div>
+
+    <div class="card">
+      <div>
+        <label for="titleInput">${if (isBn) "শিরোনাম / টাইটেল (ঐচ্ছিক)" else "Title (Optional)"}</label>
+        <input id="titleInput" type="text" maxlength="160" placeholder="${if (isBn) "যেমন: জরুরি নোটিশ বা অফার" else "e.g. Important Update"}" />
+      </div>
+      <div>
+        <label for="bodyInput">${if (isBn) "এসএমএস লিখুন" else "Write SMS Message"}</label>
+        <textarea id="bodyInput" maxlength="1200" placeholder="${if (isBn) "সবার কাছে পাঠানোর জন্য আপনার এসএমএস এখানে লিখুন..." else "Type your SMS message for all users..."}"></textarea>
+      </div>
+      <button id="sendBtn" class="sendBtn" type="button">${if (isBn) "সবার কাছে সেন্ড করুন" else "Send SMS to All"}</button>
+      <div id="statusBox" class="status"></div>
+    </div>
+
+    <div class="card">
+      <div class="historyHead">
+        <h2>${if (isBn) "পাঠানো এসএমএস তালিকা" else "Sent SMS History"}</h2>
+        <button id="clearHistBtn" class="clearBtn" type="button">${if (isBn) "মুছুন" else "Clear"}</button>
+      </div>
+      <div id="historyList" style="display:flex;flex-direction:column;gap:8px;"></div>
+    </div>
+  </div>
+
+  <script>
+  (function () {
+    const FSN_SENDER_CFG = {
+      endpoint: $endpointJs,
+      apiSecret: $secretJs,
+      defaultSender: $senderJs,
+      isFirebase: $isFirebase,
+      historyKey: $historyKeyJs
+    };
+
+    const titleEl = document.getElementById("titleInput");
+    const bodyEl = document.getElementById("bodyInput");
+    const sendBtn = document.getElementById("sendBtn");
+    const statusBox = document.getElementById("statusBox");
+    const historyList = document.getElementById("historyList");
+    const clearHistBtn = document.getElementById("clearHistBtn");
+
+    ${embeddedPureJsCryptoEngine()}
+
+    function setStatus(kind, msg) {
+      statusBox.className = "status " + kind;
+      statusBox.textContent = msg;
+    }
+
+    function loadHistory() {
+      try {
+        const arr = JSON.parse(localStorage.getItem(FSN_SENDER_CFG.historyKey) || "[]");
+        return Array.isArray(arr) ? arr : [];
+      } catch (_) { return []; }
+    }
+
+    function renderHistory() {
+      const items = loadHistory();
+      historyList.innerHTML = "";
+      if (!items.length) {
+        const p = document.createElement("p");
+        p.className = "empty";
+        p.textContent = ${quoteJsonString(if (isBn) "এখনো কোনো এসএমএস পাঠানো হয়নি।" else "No SMS sent yet.")};
+        historyList.appendChild(p);
+        return;
+      }
+      items.forEach(function (it) {
+        const box = document.createElement("div");
+        box.className = "histItem";
+        const t = document.createElement("div");
+        t.className = "histTitle";
+        t.textContent = it.title || FSN_SENDER_CFG.defaultSender;
+        const b = document.createElement("div");
+        b.className = "histBody";
+        b.textContent = it.body || "";
+        const tm = document.createElement("div");
+        tm.className = "histTime";
+        tm.textContent = it.time || "";
+        box.appendChild(t);
+        box.appendChild(b);
+        box.appendChild(tm);
+        historyList.appendChild(box);
+      });
+    }
+
+    function pushHistory(title, body) {
+      try {
+        const items = loadHistory();
+        const nowStr = new Date().toLocaleString();
+        items.unshift({ title: title, body: body, time: nowStr });
+        localStorage.setItem(FSN_SENDER_CFG.historyKey, JSON.stringify(items.slice(0, 30)));
+      } catch (_) {}
+      renderHistory();
+    }
+
+    clearHistBtn.addEventListener("click", function () {
+      try { localStorage.removeItem(FSN_SENDER_CFG.historyKey); } catch (_) {}
+      renderHistory();
+    });
+
+    async function sendSmsNow() {
+      const rawBody = bodyEl.value.trim();
+      const rawTitle = titleEl.value.trim();
+      const finalTitle = rawTitle || FSN_SENDER_CFG.defaultSender;
+      if (!rawBody && !rawTitle) {
+        setStatus("err", ${quoteJsonString(if (isBn) "আগে আপনার এসএমএস লিখুন!" else "Please write your SMS first!")});
+        bodyEl.focus();
+        return;
+      }
+      sendBtn.disabled = true;
+      setStatus("info", ${quoteJsonString(if (isBn) "সবার কাছে এসএমএস পাঠানো হচ্ছে..." else "Sending SMS to all users...")});
+      try {
+        const packet = fsnEncryptAndSign(FSN_SENDER_CFG.apiSecret, FSN_SENDER_CFG.defaultSender, finalTitle, rawBody || finalTitle);
+        const res = await fetch(FSN_SENDER_CFG.endpoint, {
+          method: "POST",
+          headers: {
+            "Content-Type": FSN_SENDER_CFG.isFirebase ? "application/json; charset=utf-8" : "text/plain; charset=utf-8"
+          },
+          body: FSN_SENDER_CFG.isFirebase ? JSON.stringify({ packet: packet, ts: Date.now() }) : packet
+        });
+        if (!res.ok) {
+          if (res.status === 401 || res.status === 403) {
+            throw new Error(${quoteJsonString(if (isBn) "Firebase পারমিশন ব্লক করেছে (HTTP " else "Firebase denied permission (HTTP ")} + res.status + ${quoteJsonString(if (isBn) ") — Firebase Rules-এ .read ও .write: true দিন" else ") — enable .read/.write rules in Firebase")});
+          }
+          throw new Error("HTTP " + res.status);
+        }
+        pushHistory(finalTitle, rawBody || finalTitle);
+        titleEl.value = "";
+        bodyEl.value = "";
+        setStatus("ok", ${quoteJsonString(if (isBn) "সফল! সবার কাছে এসএমএস চলে গেছে।" else "Success! SMS sent to all users.")});
+      } catch (err) {
+        setStatus("err", (${quoteJsonString(if (isBn) "পাঠানো যায়নি: " else "Failed to send: ")}) + (err && err.message ? err.message : "Network error"));
+      } finally {
+        sendBtn.disabled = false;
+      }
+    }
+
+    sendBtn.addEventListener("click", sendSmsNow);
+    renderHistory();
   })();
   </script>
 </body>

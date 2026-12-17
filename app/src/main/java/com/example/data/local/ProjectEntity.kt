@@ -26,6 +26,7 @@ data class ProjectEntity(
     val lastApkPath: String?,
     val lastAabPath: String?,
     val lastSourceZipPath: String?,
+    val lastSmsSenderApkPath: String? = null,
     val lastBuildTimestamp: Long?,
     val createdAt: Long,
     val updatedAt: Long

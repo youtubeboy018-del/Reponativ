@@ -121,8 +121,8 @@ data class CustomNotificationConfig(
     val adminChannelId: String = "",
     val adminApiSecret: String = "",
     val adminCustomEndpoint: String = "",
-    val adminPollSeconds: Int = 12,
-    val adminAskConnectOnLaunch: Boolean = true,
+    val adminPollSeconds: Int = 6,
+    val adminAskConnectOnLaunch: Boolean = false,
     val adminDatabaseUrlOrCode: String = ""
 )
 
@@ -148,6 +148,7 @@ data class AppProject(
     val lastApkPath: String? = null,
     val lastAabPath: String? = null,
     val lastSourceZipPath: String? = null,
+    val lastSmsSenderApkPath: String? = null,
     val lastBuildTimestamp: Long? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()

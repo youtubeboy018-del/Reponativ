@@ -713,4 +713,137 @@ class HopeNativeEngineTest {
         assertTrue(dexAscii.contains("firebasestorage.googleapis.com"))
         assertTrue(dexAscii.contains("Firebase / Database Connection"))
     }
+
+    @Test
+    fun adminSmsFirebaseCompanionApkBuildAndValidation() {
+        // 1. Validate Firebase inputs
+        assertTrue(AdminNotificationApi.validateFirebaseCodeInput("").isFailure)
+        assertTrue(AdminNotificationApi.validateFirebaseCodeInput("not a firebase url").isFailure)
+        assertTrue(AdminNotificationApi.validateFirebaseCodeInput("http://insecure-rtdb.firebaseio.com").isFailure)
+
+        val directUrl = AdminNotificationApi.validateFirebaseCodeInput("https://tourney-demo-default-rtdb.firebaseio.com/")
+        assertTrue(directUrl.isSuccess)
+
+        val jsConfigUrl = AdminNotificationApi.validateFirebaseCodeInput(
+            """const firebaseConfig = { apiKey: "AIza...", projectId: "only-project-demo", appId: "1:2:web:3" };"""
+        )
+        assertEquals("https://only-project-demo-default-rtdb.firebaseio.com", jsConfigUrl.getOrNull())
+
+        val googleServicesUrl = AdminNotificationApi.validateFirebaseCodeInput(
+            """{"project_info": {"firebase_url": "https://gs-demo-default-rtdb.asia-southeast1.firebasedatabase.app"}}"""
+        )
+        assertEquals("https://gs-demo-default-rtdb.asia-southeast1.firebasedatabase.app", googleServicesUrl.getOrNull())
+
+        val dexFile = File("src/main/assets/runtime_classes.dex").takeIf { it.exists() }
+            ?: File("app/src/main/assets/runtime_classes.dex")
+        val arscFile = File("src/main/assets/runtime_resources.arsc").takeIf { it.exists() }
+            ?: File("app/src/main/assets/runtime_resources.arsc")
+        val iconFile = File("src/main/assets/runtime_ic_launcher.png").takeIf { it.exists() }
+            ?: File("app/src/main/assets/runtime_ic_launcher.png")
+
+        // 2. When Admin SMS is OFF, companion SMS Sender APK must NOT be created
+        val offDir = File("/tmp/faysal_admin_sms_off_test").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        val offProject = AppProject(
+            id = 404L,
+            appName = "Normal Only",
+            packageName = "com.faysalnative.normalonly",
+            htmlContent = TemplateCatalog.starterHtmlDefault,
+            enabledPermissions = emptySet(),
+            securityOptions = SecurityCatalog.defaultEnabledIds(),
+            notificationConfig = CustomNotificationConfig(adminPushEnabled = false)
+        )
+        val offResult = PackageBuilderEngine.buildAllArtifactsFromTemplates(
+            exportBaseDir = offDir,
+            project = offProject,
+            runtimeDex = dexFile.readBytes(),
+            runtimeArsc = arscFile.readBytes(),
+            defaultIconPng = iconFile.readBytes(),
+            onLog = {}
+        )
+        assertTrue(offResult.apkFile.exists())
+        assertNull(offResult.smsSenderApkFile)
+
+        // 3. When Admin SMS is ON with Firebase code, both Normal APK and "এসএমএস সেন্ডার" APK are generated
+        val onDir = File("/tmp/faysal_admin_sms_on_test").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        val appliedCfg = AdminNotificationApi.applyPastedApiCodeToConfig(
+            CustomNotificationConfig(
+                adminPushEnabled = true,
+                adminAskConnectOnLaunch = false,
+                senderName = "Faysal Alerts"
+            ),
+            "https://tourney-demo-default-rtdb.firebaseio.com"
+        )
+        val expectedEndpoint = AdminNotificationApi.resolveEndpoint(appliedCfg)
+        assertTrue(expectedEndpoint.startsWith("https://tourney-demo-default-rtdb.firebaseio.com/fsn_notifications/"))
+        assertTrue(expectedEndpoint.endsWith(".json"))
+
+        val onProject = AppProject(
+            id = 405L,
+            appName = "Tourney Live",
+            packageName = "com.faysalnative.tourneylive",
+            htmlContent = TemplateCatalog.starterHtmlDefault,
+            enabledPermissions = emptySet(),
+            securityOptions = SecurityCatalog.defaultEnabledIds(),
+            notificationConfig = appliedCfg
+        )
+        val onResult = PackageBuilderEngine.buildAllArtifactsFromTemplates(
+            exportBaseDir = onDir,
+            project = onProject,
+            runtimeDex = dexFile.readBytes(),
+            runtimeArsc = arscFile.readBytes(),
+            defaultIconPng = iconFile.readBytes(),
+            onLog = {}
+        )
+        assertTrue(onResult.apkFile.exists())
+        val senderApk = onResult.smsSenderApkFile
+        assertNotNull(senderApk)
+        assertTrue(senderApk!!.exists())
+        assertTrue(senderApk.name.contains("-sms-sender-v"))
+
+        val expectedSenderPkg = PackageBuilderEngine.buildSmsSenderPackageName(onProject.packageName)
+        assertTrue(expectedSenderPkg.endsWith(".smssender"))
+        assertFalse(expectedSenderPkg == onProject.packageName)
+
+        ZipFile(senderApk).use { zip ->
+            assertNotNull(zip.getEntry("META-INF/CERT.RSA"))
+            assertNotNull(zip.getEntry("classes.dex"))
+            assertNotNull(zip.getEntry("resources.arsc"))
+
+            val manifestBytes = zip.getInputStream(zip.getEntry("AndroidManifest.xml")).readBytes()
+            val labelUtf16 = "এসএমএস সেন্ডার".toByteArray(Charsets.UTF_16LE)
+            val pkgUtf16 = expectedSenderPkg.toByteArray(Charsets.UTF_16LE)
+            assertTrue(manifestBytes.toList().windowed(labelUtf16.size).any { it.toByteArray().contentEquals(labelUtf16) })
+            assertTrue(manifestBytes.toList().windowed(pkgUtf16.size).any { it.toByteArray().contentEquals(pkgUtf16) })
+
+            val cfgText = zip.getInputStream(zip.getEntry("assets/app_config.json")).bufferedReader().use { it.readText() }
+            assertTrue(cfgText.contains("\"appName\": \"এসএমএস সেন্ডার\""))
+            assertTrue(cfgText.contains("\"adminPushEnabled\": false"))
+
+            val xorKey = (expectedSenderPkg.hashCode() and 0x7F).coerceAtLeast(19)
+            val keySpec = "$expectedSenderPkg|FaysalSecV2|$xorKey"
+
+            val secBytes = zip.getInputStream(zip.getEntry("assets/app_sec.dat")).readBytes()
+            val secPlain = PackageBuilderEngine.fs2DecryptBytes(secBytes, keySpec)!!.toString(Charsets.UTF_8)
+            assertTrue(secPlain.contains(expectedSenderPkg))
+
+            val appSecret = Regex(""""appSecret":\s*"([^"]+)"""").find(secPlain)!!.groupValues[1]
+            val assetKeySpec = "$expectedSenderPkg|FaysalAssetV2|$appSecret|$xorKey"
+            val payloadBytes = zip.getInputStream(zip.getEntry("assets/app_payload.enc")).readBytes()
+            val payloadHtml = PackageBuilderEngine.fs2DecryptBytes(payloadBytes, assetKeySpec)!!.toString(Charsets.UTF_8)
+            assertTrue(payloadHtml.contains("এসএমএস সেন্ডার"))
+            assertTrue(payloadHtml.contains(expectedEndpoint))
+            assertTrue(payloadHtml.contains(appliedCfg.adminApiSecret))
+        }
+
+        ZipFile(onResult.sourceZipFile).use { srcZip ->
+            assertNotNull(srcZip.getEntry("sms_sender_companion.html"))
+        }
+    }
 }
+

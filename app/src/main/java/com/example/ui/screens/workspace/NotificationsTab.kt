@@ -43,6 +43,9 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Refresh
@@ -56,6 +59,7 @@ import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -70,6 +74,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -158,6 +163,10 @@ fun NotificationsTab(
     var livePushTitleDraft by remember(project.id) { mutableStateOf("") }
     var livePushBodyDraft by remember(project.id) { mutableStateOf("") }
     var isSendingLive by remember(project.id) { mutableStateOf(false) }
+    var showFirebaseCodeDialog by remember(project.id) { mutableStateOf(false) }
+    var firebaseCodeInputDraft by remember(project.id) { mutableStateOf("") }
+    var firebaseDialogError by remember(project.id) { mutableStateOf<String?>(null) }
+    var showAdvancedAdminTools by remember(project.id) { mutableStateOf(false) }
 
     LaunchedEffect(config.adminCustomEndpoint) {
         if (config.adminCustomEndpoint != lastSavedEndpoint) {
@@ -448,19 +457,16 @@ fun NotificationsTab(
                             Switch(
                                 checked = config.adminPushEnabled,
                                 onCheckedChange = { enabled ->
-                                    val updated = if (enabled) {
-                                        AdminNotificationApi.ensureCredentials(config.copy(adminPushEnabled = true))
+                                    if (enabled) {
+                                        firebaseCodeInputDraft = config.adminDatabaseUrlOrCode.ifBlank { config.adminCustomEndpoint }
+                                        firebaseDialogError = null
+                                        showFirebaseCodeDialog = true
                                     } else {
-                                        config.copy(adminPushEnabled = false)
+                                        onUpdateConfig(config.copy(adminPushEnabled = false))
+                                        onFeedback(
+                                            if (isBn) "অ্যাডমিন এসএমএস বন্ধ করা হয়েছে" else "Admin SMS paused"
+                                        )
                                     }
-                                    onUpdateConfig(updated)
-                                    onFeedback(
-                                        if (enabled) {
-                                            if (isBn) "অ্যাডমিন নোটিফিকেশন API তৈরি ও চালু হয়েছে!" else "Admin Notification API enabled!"
-                                        } else {
-                                            if (isBn) "অ্যাডমিন নোটিফিকেশন বন্ধ করা হয়েছে" else "Admin Notification paused"
-                                        }
-                                    )
                                 },
                                 modifier = Modifier.testTag("notif_admin_switch")
                             )
@@ -472,8 +478,126 @@ fun NotificationsTab(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
+                        if (!config.adminPushEnabled) {
+                            Button(
+                                onClick = {
+                                    firebaseCodeInputDraft = config.adminDatabaseUrlOrCode.ifBlank { config.adminCustomEndpoint }
+                                    firebaseDialogError = null
+                                    showFirebaseCodeDialog = true
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("admin_sms_setup_button")
+                            ) {
+                                Icon(Icons.Filled.Storage, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    if (isBn) "অ্যাডমিন এসএমএস চালু করুন (Firebase কোড দিন)"
+                                    else "Enable Admin SMS (Enter Firebase Code)"
+                                )
+                            }
+                        }
+
                         AnimatedVisibility(visible = config.adminPushEnabled) {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                // Clean Connected Firebase + Companion "এসএমএস সেন্ডার" Summary Card
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = Color(0xFF00DFAA).copy(alpha = 0.12f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(1.dp, Color(0xFF00DFAA).copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(
+                                                imageVector = Icons.Filled.CheckCircle,
+                                                contentDescription = null,
+                                                tint = Color(0xFF00DFAA),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                text = if (isBn) {
+                                                    "Firebase কানেক্টেড • এক্সপোর্ট করলে 'এসএমএস সেন্ডার' অ্যাপ পাবেন"
+                                                } else {
+                                                    "Firebase Connected • 'এসএমএস সেন্ডার' APK Ready on Export"
+                                                },
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                        Text(
+                                            text = activeEndpoint,
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = if (isBn) {
+                                                "ধাপ: 'APK ও AAB' ট্যাব থেকে বিল্ড করলে আপনার মূল অ্যাপের সাথে 'এসএমএস সেন্ডার' অ্যাপও পাবেন। সেটি ইনস্টল করে এসএমএস লিখে Send দিলেই সবার কাছে চলে যাবে।"
+                                            } else {
+                                                "Next: Build in 'APK & AAB' tab to download both your main APK and the companion 'এসএমএস সেন্ডার' APK."
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        OutlinedButton(
+                                            onClick = {
+                                                firebaseCodeInputDraft = config.adminDatabaseUrlOrCode.ifBlank { config.adminCustomEndpoint }
+                                                firebaseDialogError = null
+                                                showFirebaseCodeDialog = true
+                                            },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(48.dp)
+                                                .testTag("admin_sms_edit_firebase_button")
+                                        ) {
+                                            Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(17.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(if (isBn) "Firebase কোড পরিবর্তন করুন" else "Change Firebase Code")
+                                        }
+                                    }
+                                }
+
+                                // Expandable Advanced & Optional Web HTML Tools
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { showAdvancedAdminTools = !showAdvancedAdminTools }
+                                        .testTag("admin_sms_advanced_toggle")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = if (isBn) "অ্যাডভান্সড সেটিংস ও ওয়েব HTML (ঐচ্ছিক)" else "Advanced Settings & Web HTML (Optional)",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Icon(
+                                            imageVector = if (showAdvancedAdminTools) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                            contentDescription = null
+                                        )
+                                    }
+                                }
+
+                                AnimatedVisibility(visible = showAdvancedAdminTools) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 // Endpoint Card
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
@@ -1014,6 +1138,8 @@ fun NotificationsTab(
                                     Spacer(Modifier.width(8.dp))
                                     Text(strings.notifAdminSendNowBtn)
                                 }
+                                    } // end AnimatedVisibility(showAdvancedAdminTools) Column
+                                } // end AnimatedVisibility(showAdvancedAdminTools)
                             }
                         }
                     }
@@ -1698,5 +1824,99 @@ fun NotificationsTab(
 
             item { Spacer(Modifier.height(16.dp)) }
         }
+    }
+
+    if (showFirebaseCodeDialog) {
+        AlertDialog(
+            onDismissRequest = { showFirebaseCodeDialog = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.Storage,
+                    contentDescription = null,
+                    tint = accent
+                )
+            },
+            title = {
+                Text(
+                    text = if (isBn) "Firebase কোড দিন" else "Enter Firebase Code",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = if (isBn) {
+                            "আপনার Firebase Realtime Database URL বা Firebase কনফিগ কোড এখানে দিয়ে কন্টিনিউ চাপুন। নরমাল অ্যাপ এক্সপোর্ট করলে সাথে 'এসএমএস সেন্ডার' অ্যাপ পাবেন।"
+                        } else {
+                            "Paste your Firebase Realtime Database URL or Firebase config code and tap Continue. Exporting your normal app will also build the companion 'এসএমএস সেন্ডার' APK."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = firebaseCodeInputDraft,
+                        onValueChange = {
+                            firebaseCodeInputDraft = it
+                            if (firebaseDialogError != null) firebaseDialogError = null
+                        },
+                        label = {
+                            Text(if (isBn) "Firebase কোড বা URL" else "Firebase Code or URL")
+                        },
+                        placeholder = {
+                            Text("https://your-app-default-rtdb.firebaseio.com")
+                        },
+                        isError = firebaseDialogError != null,
+                        supportingText = firebaseDialogError?.let { err ->
+                            { Text(err, color = MaterialTheme.colorScheme.error) }
+                        },
+                        minLines = 3,
+                        maxLines = 6,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_sms_firebase_code_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val validation = AdminNotificationApi.validateFirebaseCodeInput(firebaseCodeInputDraft, isBn)
+                        if (validation.isFailure) {
+                            firebaseDialogError = validation.exceptionOrNull()?.message
+                                ?: if (isBn) "সঠিক ফায়ারবেস কোড দিন" else "Valid Firebase code required"
+                            return@Button
+                        }
+                        val updated = AdminNotificationApi.applyPastedApiCodeToConfig(config, firebaseCodeInputDraft)
+                            .copy(
+                                adminPushEnabled = true,
+                                adminAskConnectOnLaunch = false
+                            )
+                        customEndpointDraft = updated.adminCustomEndpoint
+                        lastSavedEndpoint = updated.adminCustomEndpoint
+                        pastedApiCodeDraft = updated.adminDatabaseUrlOrCode
+                        onUpdateConfig(updated)
+                        showFirebaseCodeDialog = false
+                        onFeedback(
+                            if (isBn) {
+                                "ফায়ারবেস কানেক্ট হয়েছে! এবার বিল্ড/এক্সপোর্ট করলে 'এসএমএস সেন্ডার' অ্যাপও পাবেন।"
+                            } else {
+                                "Firebase connected! Export your app to get both APKs including 'এসএমএস সেন্ডার'."
+                            }
+                        )
+                    },
+                    modifier = Modifier.testTag("admin_sms_firebase_continue_button")
+                ) {
+                    Text(if (isBn) "কন্টিনিউ" else "Continue")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showFirebaseCodeDialog = false },
+                    modifier = Modifier.testTag("admin_sms_firebase_cancel_button")
+                ) {
+                    Text(if (isBn) "বাতিল" else "Cancel")
+                }
+            }
+        )
     }
 }

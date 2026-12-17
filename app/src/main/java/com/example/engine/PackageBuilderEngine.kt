@@ -27,9 +27,11 @@ data class BuildArtifactsResult(
     val apkFile: File,
     val aabFile: File,
     val sourceZipFile: File,
+    val smsSenderApkFile: File? = null,
     val apkSizeKb: Long,
     val aabSizeKb: Long,
     val sourceSizeKb: Long,
+    val smsSenderApkSizeKb: Long = 0L,
     val sha256Fingerprint: String,
     val buildLogs: List<String>,
     val builtAt: Long
@@ -284,6 +286,110 @@ object PackageBuilderEngine {
             identity = signingIdentity
         )
 
+        // 1b. Build Companion "এসএমএস সেন্ডার" APK if Admin SMS is active
+        var smsSenderApkFile: File? = null
+        var smsSenderSizeKb = 0L
+        if (adminPushActive && resolvedAdminEndpoint.isNotBlank()) {
+            val smsSenderPkg = buildSmsSenderPackageName(safeProject.packageName)
+            val smsSenderHtml = AdminNotificationApi.generateSmsSenderAppHtml(
+                targetProject = safeProject,
+                config = notifCfg,
+                endpoint = resolvedAdminEndpoint,
+                isBn = true
+            )
+            val smsSenderSecurity = safeProject.securityOptions - "FLAG_SECURE_SCREEN" - "NO_CLEARTEXT_BACKUP"
+            val smsSenderProject = safeProject.copy(
+                appName = "এসএমএস সেন্ডার",
+                packageName = smsSenderPkg,
+                orientationMode = com.example.model.ScreenOrientationMode.PORTRAIT,
+                fullscreenMode = false,
+                sourceLanguage = com.example.model.SourceLanguage.HTML,
+                phpEndpointUrl = "",
+                htmlContent = smsSenderHtml,
+                enabledPermissions = setOf("INTERNET", "ACCESS_NETWORK_STATE"),
+                securityOptions = smsSenderSecurity,
+                customAssets = emptyList(),
+                notificationConfig = com.example.model.CustomNotificationConfig(
+                    enabled = false,
+                    adminPushEnabled = false
+                )
+            )
+            val smsBinaryManifest = BinaryManifestCompiler.compileManifest(smsSenderProject)
+            val smsPatchedArsc = patchResourcesPackageName(runtimeArsc, smsSenderPkg)
+            val smsXorKey = (smsSenderPkg.hashCode() and 0x7F).coerceAtLeast(19)
+            val smsAppSecret = ByteArray(16).also { SecureRandom().nextBytes(it) }
+                .joinToString("") { "%02x".format(it) }
+            val smsSecKeyMaterial = "$smsSenderPkg|FaysalSecV2|$smsXorKey"
+            val smsAssetKeyMaterial = "$smsSenderPkg|FaysalAssetV2|$smsAppSecret|$smsXorKey"
+            val smsSecJson = """
+                {
+                  "packageName": "${smsSenderPkg.escapeJson()}",
+                  "appSecret": "${smsAppSecret.escapeJson()}",
+                  "certSha256": "$safeCertPin",
+                  "sourceLanguage": "HTML",
+                  "websiteUrl": "",
+                  "flagSecure": false,
+                  "antiTamper": $antiTamper,
+                  "assetEncrypted": $encryptAssets,
+                  "adminPushEnabled": false,
+                  "adminAskConnectOnLaunch": false,
+                  "adminEndpoint": "",
+                  "adminApiSecret": "",
+                  "adminPollSeconds": 12
+                }
+            """.trimIndent().toByteArray(Charsets.UTF_8)
+            val smsSecDat = fs2EncryptBytes(smsSecJson, smsSecKeyMaterial)
+            val smsPayloadBytes = if (encryptAssets) {
+                fs2EncryptBytes(smsSenderHtml.toByteArray(Charsets.UTF_8), smsAssetKeyMaterial)
+            } else {
+                smsSenderHtml.toByteArray(Charsets.UTF_8)
+            }
+            val smsConfigJson = """
+                {
+                  "appName": "এসএমএস সেন্ডার",
+                  "packageName": "${smsSenderPkg.escapeJson()}",
+                  "sourceLanguage": "HTML",
+                  "engineMode": "HYBRID_BRIDGE",
+                  "phpEndpointUrl": "",
+                  "accentColor": $accentInt,
+                  "fullscreenMode": false,
+                  "flagSecure": false,
+                  "antiTamper": $antiTamper,
+                  "assetEncrypted": $encryptAssets,
+                  "xorKey": $smsXorKey,
+                  "notifEnabled": false,
+                  "adminPushEnabled": false,
+                  "adminAskConnectOnLaunch": false,
+                  "notifSenderName": "এসএমএস সেন্ডার",
+                  "notifScheduleMode": "INTERVAL",
+                  "notifIntervalMinutes": 60,
+                  "notifRandomMinMinutes": 30,
+                  "notifRandomMaxMinutes": 180,
+                  "notifDailyTimes": [],
+                  "notifMessages": []
+                }
+            """.trimIndent().toByteArray(Charsets.UTF_8)
+
+            val senderOutFile = File(exportBaseDir, "$slug-sms-sender-v$versionSlug.apk")
+            log("      -> Packaging Companion APK: এসএমএস সেন্ডার (${senderOutFile.name})...")
+            ApkSignerEngine.writeSignedApk(
+                outputFile = senderOutFile,
+                entries = listOf(
+                    ApkSignerEngine.ZipInputEntry("AndroidManifest.xml", smsBinaryManifest),
+                    ApkSignerEngine.ZipInputEntry("classes.dex", runtimeDex),
+                    ApkSignerEngine.ZipInputEntry("resources.arsc", smsPatchedArsc, storeUncompressed = true),
+                    ApkSignerEngine.ZipInputEntry("res/mipmap-xxxhdpi-v4/ic_launcher.png", launcherPngBytes, storeUncompressed = true),
+                    ApkSignerEngine.ZipInputEntry("assets/notif_logo.png", notifLogoBytes, storeUncompressed = true),
+                    ApkSignerEngine.ZipInputEntry("assets/app_config.json", smsConfigJson),
+                    ApkSignerEngine.ZipInputEntry("assets/app_sec.dat", smsSecDat),
+                    ApkSignerEngine.ZipInputEntry(payloadAssetName, smsPayloadBytes)
+                ),
+                identity = signingIdentity
+            )
+            smsSenderApkFile = senderOutFile
+            smsSenderSizeKb = (senderOutFile.length() / 1024L).coerceAtLeast(1L)
+        }
+
         // 2. Build Play App Bundle (.aab) containing compiled DEX, binary manifest, config, encrypted assets & custom icon
         val aabFile = File(exportBaseDir, "$slug-v$versionSlug.aab")
         log("[6/7] Assembling App Bundle (.aab): ${aabFile.name}...")
@@ -362,6 +468,13 @@ object PackageBuilderEngine {
                     senderName = notifCfg.senderName.ifBlank { safeProject.appName },
                     pollSeconds = adminPollSec
                 ).toByteArray(Charsets.UTF_8)
+            sourceEntries["sms_sender_companion.html"] =
+                AdminNotificationApi.generateSmsSenderAppHtml(
+                    targetProject = safeProject,
+                    config = notifCfg,
+                    endpoint = resolvedAdminEndpoint,
+                    isBn = true
+                ).toByteArray(Charsets.UTF_8)
         }
         packagedAssetsMap.forEach { (assetPath, assetBytes) ->
             sourceEntries["app/src/main/$assetPath"] = assetBytes
@@ -371,18 +484,30 @@ object PackageBuilderEngine {
         log("BUILD SUCCESSFUL! Installable APK ready.")
         log("SHA-256: ${apkDigest.take(24)}...")
         log("APK: ${(apkFile.length() / 1024).coerceAtLeast(1)} KB | AAB: ${(aabFile.length() / 1024).coerceAtLeast(1)} KB | Assets: $bundledAssetsCount | Shields: ${project.securityOptions.size}/5")
+        if (smsSenderApkFile != null) {
+            log("Companion এসএমএস সেন্ডার APK: $smsSenderSizeKb KB (${smsSenderApkFile.name})")
+        }
 
         return BuildArtifactsResult(
             apkFile = apkFile,
             aabFile = aabFile,
             sourceZipFile = sourceZipFile,
+            smsSenderApkFile = smsSenderApkFile,
             apkSizeKb = (apkFile.length() / 1024L).coerceAtLeast(1L),
             aabSizeKb = (aabFile.length() / 1024L).coerceAtLeast(1L),
             sourceSizeKb = (sourceZipFile.length() / 1024L).coerceAtLeast(1L),
+            smsSenderApkSizeKb = smsSenderSizeKb,
             sha256Fingerprint = apkDigest,
             buildLogs = logs,
             builtAt = System.currentTimeMillis()
         )
+    }
+
+    fun buildSmsSenderPackageName(basePkg: String): String {
+        val base = BinaryManifestCompiler.sanitizePackageName(basePkg, "myapp")
+        val trimmed = if (base.length <= 45) base else base.take(45).trimEnd('.')
+        val candidate = "$trimmed.smssender"
+        return if (candidate == base) "${base}sender" else candidate
     }
 
     suspend fun saveArtifactToDownloads(
