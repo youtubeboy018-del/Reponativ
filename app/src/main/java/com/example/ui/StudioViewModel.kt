@@ -265,9 +265,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             val id = repository.createProject(project)
             preferences.incrementProjectsCreated(repository.getProjectCount())
             if (logoUri != null) {
-                val savedLogo = LogoStorageHelper.saveLogoFromUri(getApplication(), logoUri, id)
-                if (savedLogo != null) {
-                    repository.updateProject(project.copy(id = id, logoPath = savedLogo))
+                projectMutationMutex.withLock {
+                    val savedLogo = LogoStorageHelper.saveLogoFromUri(getApplication(), logoUri, id)
+                    if (savedLogo != null) {
+                        val current = repository.getProject(id) ?: project.copy(id = id)
+                        repository.updateProject(current.copy(logoPath = savedLogo))
+                    }
                 }
             }
             _buildState.value = BuildUiState.Idle
@@ -449,19 +452,38 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateProjectLogo(project: AppProject, uri: Uri, onDone: (Boolean) -> Unit = {}) {
         viewModelScope.launch {
-            val savedPath = LogoStorageHelper.saveLogoFromUri(getApplication(), uri, project.id)
-            if (savedPath != null) {
-                mutateProject(project.id) { latest -> latest.copy(logoPath = savedPath) }
-                onDone(true)
-            } else {
-                onDone(false)
+            val savedPath = projectMutationMutex.withLock {
+                val newPath = LogoStorageHelper.saveLogoFromUri(getApplication(), uri, project.id)
+                if (newPath != null) {
+                    val current = repository.getProject(project.id)
+                    if (current != null) {
+                        val oldPath = current.logoPath
+                        repository.updateProject(
+                            current.copy(
+                                logoPath = newPath,
+                                lastApkPath = null,
+                                lastAabPath = null,
+                                lastSourceZipPath = null,
+                                lastSmsSenderApkPath = null
+                            )
+                        )
+                        if (oldPath != null && oldPath != newPath) {
+                            LogoStorageHelper.deleteLogoFile(oldPath)
+                        }
+                    }
+                }
+                newPath
             }
+            onDone(savedPath != null)
         }
     }
 
     fun clearProjectLogo(project: AppProject) {
         viewModelScope.launch {
-            mutateProject(project.id) { latest -> latest.copy(logoPath = null) }
+            mutateProject(project.id) { latest ->
+                LogoStorageHelper.deleteLogoFile(latest.logoPath)
+                latest.copy(logoPath = null)
+            }
         }
     }
 
@@ -620,21 +642,29 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateNotificationLogo(project: AppProject, uri: Uri, onDone: (Boolean) -> Unit = {}) {
         viewModelScope.launch {
-            val savedPath = LogoStorageHelper.saveNotificationLogoFromUri(getApplication(), uri, project.id)
-            if (savedPath != null) {
-                mutateProject(project.id) { latest ->
-                    val oldPath = latest.notificationConfig.logoPath
-                    if (oldPath != null && oldPath != savedPath) {
-                        LogoStorageHelper.deleteLogoFile(oldPath)
+            val savedPath = projectMutationMutex.withLock {
+                val newPath = LogoStorageHelper.saveNotificationLogoFromUri(getApplication(), uri, project.id)
+                if (newPath != null) {
+                    val current = repository.getProject(project.id)
+                    if (current != null) {
+                        val oldPath = current.notificationConfig.logoPath
+                        repository.updateProject(
+                            current.copy(
+                                notificationConfig = current.notificationConfig.copy(logoPath = newPath),
+                                lastApkPath = null,
+                                lastAabPath = null,
+                                lastSourceZipPath = null,
+                                lastSmsSenderApkPath = null
+                            )
+                        )
+                        if (oldPath != null && oldPath != newPath) {
+                            LogoStorageHelper.deleteLogoFile(oldPath)
+                        }
                     }
-                    latest.copy(
-                        notificationConfig = latest.notificationConfig.copy(logoPath = savedPath)
-                    )
                 }
-                onDone(true)
-            } else {
-                onDone(false)
+                newPath
             }
+            onDone(savedPath != null)
         }
     }
 

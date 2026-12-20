@@ -4,6 +4,7 @@ import com.example.data.local.ProjectHtmlStore
 import com.example.engine.AdminNotificationApi
 import com.example.engine.AppSeason
 import com.example.engine.AssetStorageHelper
+import com.example.engine.AutoMessageCodeKit
 import com.example.engine.BinaryManifestCompiler
 import com.example.engine.DeviceQuotaGuard
 import com.example.engine.HtmlToNativeParser
@@ -1004,6 +1005,84 @@ class HopeNativeEngineTest {
         assertEquals(bigAssetBytes.size.toLong(), bundle.assets.first().sizeBytes)
         testRoot.deleteRecursively()
     }
+
+    @Test
+    fun customLogoAndAutoMessageCodeKitWork() {
+        val dexFile = File("src/main/assets/runtime_classes.dex").takeIf { it.exists() }
+            ?: File("app/src/main/assets/runtime_classes.dex")
+        val arscFile = File("src/main/assets/runtime_resources.arsc").takeIf { it.exists() }
+            ?: File("app/src/main/assets/runtime_resources.arsc")
+        val iconFile = File("src/main/assets/runtime_ic_launcher.png").takeIf { it.exists() }
+            ?: File("app/src/main/assets/runtime_ic_launcher.png")
+
+        val testDir = File("/tmp/faysal_custom_logo_test").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        // Distinct custom PNG payload so we can prove APK embeds user's exact custom logo
+        val customLogoBytes = ByteArray(1024) { ((it * 7) + 33).toByte() }
+        val customLogoFile = File(testDir, "my_custom_logo.png").apply {
+            writeBytes(customLogoBytes)
+        }
+        val cfg = AdminNotificationApi.applyPastedApiCodeToConfig(
+            CustomNotificationConfig(adminPushEnabled = true),
+            "https://my-custom-tourney-default-rtdb.firebaseio.com"
+        ).copy(
+            autoSenderEnabled = true,
+            autoSenderFirebaseBaseUrl = "https://my-custom-tourney-default-rtdb.firebaseio.com",
+            autoSenderMatchPath = "matches"
+        )
+        val project = AppProject(
+            id = 777L,
+            appName = "CustomLogoApp",
+            packageName = "com.faysalnative.customlogoapp",
+            logoPath = customLogoFile.absolutePath,
+            htmlContent = "<html><body><h1>Hello</h1></body></html>",
+            notificationConfig = cfg
+        )
+        val result = PackageBuilderEngine.buildAllArtifactsFromTemplates(
+            exportBaseDir = testDir,
+            project = project,
+            runtimeDex = dexFile.readBytes(),
+            runtimeArsc = arscFile.readBytes(),
+            defaultIconPng = iconFile.readBytes(),
+            onLog = {}
+        )
+        assertTrue(result.buildLogs.any { it.contains("CUSTOM logo embedded") })
+        ZipFile(result.apkFile).use { zip ->
+            val embeddedIcon = zip.getInputStream(zip.getEntry("res/mipmap-xxxhdpi-v4/ic_launcher.png")).readBytes()
+            assertTrue("APK must embed exact custom logo bytes", embeddedIcon.contentEquals(customLogoBytes))
+            assertFalse("APK must NOT contain default fallback icon", embeddedIcon.contentEquals(iconFile.readBytes()))
+        }
+        ZipFile(result.smsSenderApkFile!!).use { zip ->
+            val embeddedSenderIcon = zip.getInputStream(zip.getEntry("res/mipmap-xxxhdpi-v4/ic_launcher.png")).readBytes()
+            assertTrue("Companion APK must also embed exact custom logo bytes", embeddedSenderIcon.contentEquals(customLogoBytes))
+        }
+
+        // Verify AutoMessageCodeKit generates targeted Admin SDK, User listener & AI prompt
+        val kit = AutoMessageCodeKit.generateBundle(project, cfg, isBn = true)
+        assertEquals("https://my-custom-tourney-default-rtdb.firebaseio.com", kit.firebaseBaseUrl)
+        assertTrue(kit.messagesEndpoint.contains("/fsn_auto_messages/${cfg.adminChannelId}.json"))
+        assertTrue(kit.adminSnippet.contains("window.FaysalAutoMessage"))
+        assertTrue(kit.adminSnippet.contains("sendToAll"))
+        assertTrue(kit.adminSnippet.contains("sendToUsers"))
+        assertTrue(kit.adminSnippet.contains("sendToGroup"))
+        assertTrue(kit.adminSnippet.contains("sendRoomDetails"))
+        assertTrue(kit.userSnippet.contains("window.FaysalUserPush"))
+        assertTrue(kit.userSnippet.contains("setUserId"))
+        assertTrue(kit.userSnippet.contains("joinGroup"))
+        assertTrue(kit.userSnippet.contains("targetUsers"))
+        assertTrue(kit.aiPrompt.contains("CustomLogoApp"))
+        assertTrue(kit.aiPrompt.contains("sendToUsers"))
+
+        val injected1 = AutoMessageCodeKit.injectUserAutoMessageIntoHtml(project.htmlContent, project, cfg)
+        assertTrue(injected1.contains("FSN-AUTO-USER-START"))
+        assertTrue(injected1.contains("FaysalUserPush"))
+        val injected2 = AutoMessageCodeKit.injectUserAutoMessageIntoHtml(injected1, project, cfg)
+        assertEquals(1, injected2.split("FSN-AUTO-USER-START").size - 1)
+        testDir.deleteRecursively()
+    }
 }
+
 
 

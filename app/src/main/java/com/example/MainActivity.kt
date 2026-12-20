@@ -291,8 +291,8 @@ private fun FaysalNativeAppShell(
                                 pendingImportTargetProjectId = args.projectId
                                 openSourceLauncher.launch(arrayOf("text/html", "application/zip", "text/plain", "application/x-httpd-php", "*/*"))
                             },
-                            onPickLogoUri = { targetProject, uri ->
-                                vm.updateProjectLogo(targetProject, uri)
+                            onPickLogoUri = { targetProject, uri, onDone ->
+                                vm.updateProjectLogo(targetProject, uri, onDone)
                             },
                             onRemoveLogo = vm::clearProjectLogo,
                             onHtmlChanged = vm::updateProjectHtml,
@@ -305,8 +305,8 @@ private fun FaysalNativeAppShell(
                             onUpdateNotificationConfig = vm::updateNotificationConfig,
                             onRegenerateAdminKeys = { target -> vm.regenerateAdminApiKeys(target) },
                             onSendAdminPush = vm::sendAdminLiveNotification,
-                            onPickNotificationLogoUri = { targetProject, uri ->
-                                vm.updateNotificationLogo(targetProject, uri)
+                            onPickNotificationLogoUri = { targetProject, uri, onDone ->
+                                vm.updateNotificationLogo(targetProject, uri, onDone)
                             },
                             onClearNotificationLogo = vm::clearNotificationLogo,
                             onToggleSecurity = vm::toggleSecurityOption,

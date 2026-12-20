@@ -4,6 +4,8 @@ import android.content.Intent
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -48,6 +50,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -55,13 +58,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.engine.LogoStorageHelper
 import com.example.engine.PackageBuilderEngine
 import com.example.engine.PremiumPlanManager
 import com.example.engine.SubscriptionState
@@ -254,11 +260,57 @@ fun BuildExportTab(
                         .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(18.dp))
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(
-                            text = strings.buildAndExportTitle,
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
-                        )
+                        val customLogoBitmap = remember(project.logoPath) { LogoStorageHelper.loadBitmap(project.logoPath) }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(project.accentColorHex).copy(alpha = 0.14f))
+                                    .border(
+                                        1.dp,
+                                        if (customLogoBitmap != null) Color(0xFF00DFAA) else MaterialTheme.colorScheme.outlineVariant,
+                                        RoundedCornerShape(12.dp)
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (customLogoBitmap != null) {
+                                    Image(
+                                        bitmap = customLogoBitmap.asImageBitmap(),
+                                        contentDescription = stringResource(R.string.cd_project_logo),
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.Android,
+                                        contentDescription = null,
+                                        tint = Color(project.accentColorHex),
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = strings.buildAndExportTitle,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = if (customLogoBitmap != null) {
+                                        if (isBn) "কাস্টম লোগো APK-তে যুক্ত হবে ✓" else "Custom logo will be embedded in APK ✓"
+                                    } else {
+                                        if (isBn) "Design ট্যাব থেকে নিজের লোগো দিন" else "Upload a custom logo in Design tab"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (customLogoBitmap != null) Color(0xFF00DFAA) else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                         Text(
                             text = strings.buildAndExportSubtitle,
                             style = MaterialTheme.typography.bodyMedium,

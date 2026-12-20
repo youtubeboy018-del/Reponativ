@@ -228,12 +228,17 @@ object PackageBuilderEngine {
 
         val customLogoBytes = project.logoPath?.let { path ->
             val file = File(path)
-            if (file.exists()) file.readBytes() else null
+            if (file.exists() && file.length() > 0L) file.readBytes() else null
         }
         val launcherPngBytes = customLogoBytes ?: defaultIconPng
+        if (customLogoBytes != null) {
+            log("      -> Launcher Icon: CUSTOM logo embedded (${customLogoBytes.size / 1024} KB)")
+        } else {
+            log("      -> Launcher Icon: Built-in Faysal Native icon (upload custom logo in Design tab to override)")
+        }
         val notifLogoBytes = notifCfg.logoPath?.let { path ->
             val file = File(path)
-            if (file.exists()) file.readBytes() else null
+            if (file.exists() && file.length() > 0L) file.readBytes() else null
         } ?: launcherPngBytes
 
         // Bundle custom user assets & multi-page HTML/CSS/JS files with FS2 encryption

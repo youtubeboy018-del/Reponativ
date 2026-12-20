@@ -66,7 +66,7 @@ fun WorkspaceScreen(
     onOpenPremiumPlan: () -> Unit,
     onBack: () -> Unit,
     onUploadHtmlClick: () -> Unit,
-    onPickLogoUri: (AppProject, Uri) -> Unit,
+    onPickLogoUri: (AppProject, Uri, (Boolean) -> Unit) -> Unit,
     onRemoveLogo: (AppProject) -> Unit,
     onHtmlChanged: (AppProject, String) -> Unit,
     onIdentitySave: (AppProject, String, String, String, Int, RenderEngineMode, SourceLanguage, String, ScreenOrientationMode, Long) -> Unit,
@@ -78,7 +78,7 @@ fun WorkspaceScreen(
     onUpdateNotificationConfig: (AppProject, CustomNotificationConfig) -> Unit,
     onRegenerateAdminKeys: (AppProject) -> Unit,
     onSendAdminPush: (AppProject, String, String, (Result<String>) -> Unit) -> Unit,
-    onPickNotificationLogoUri: (AppProject, Uri) -> Unit,
+    onPickNotificationLogoUri: (AppProject, Uri, (Boolean) -> Unit) -> Unit,
     onClearNotificationLogo: (AppProject) -> Unit,
     onToggleSecurity: (AppProject, String) -> Unit,
     onOrientationChange: (AppProject, ScreenOrientationMode) -> Unit,
@@ -199,12 +199,24 @@ fun WorkspaceScreen(
                             language = language,
                             onUploadHtmlClick = onUploadHtmlClick,
                             onPickLogoUri = { uri ->
-                                onPickLogoUri(project, uri)
-                                showFeedback("App logo updated!")
+                                onPickLogoUri(project, uri) { ok ->
+                                    showFeedback(
+                                        if (ok) {
+                                            if (language == AppLanguage.BN) "কাস্টম লোগো সেভ হয়েছে! এবার বিল্ড করুন।"
+                                            else "Custom logo saved! Rebuild to apply to APK."
+                                        } else {
+                                            if (language == AppLanguage.BN) "লোগো পড়া যায়নি, PNG বা JPG ছবি দিন।"
+                                            else "Could not read logo image. Try a PNG or JPG."
+                                        }
+                                    )
+                                }
                             },
                             onRemoveLogo = {
                                 onRemoveLogo(project)
-                                showFeedback("Logo reset to default")
+                                showFeedback(
+                                    if (language == AppLanguage.BN) "কাস্টম লোগো মুছে ফেলা হয়েছে"
+                                    else "Custom logo removed"
+                                )
                             },
                             onAddCustomAssets = { uris ->
                                 onAddCustomAssets(project, uris)
@@ -250,8 +262,17 @@ fun WorkspaceScreen(
                                 onSendAdminPush(project, title, body, onDone)
                             },
                             onPickNotifLogo = { uri ->
-                                onPickNotificationLogoUri(project, uri)
-                                showFeedback("Notification logo updated!")
+                                onPickNotificationLogoUri(project, uri) { ok ->
+                                    showFeedback(
+                                        if (ok) {
+                                            if (language == AppLanguage.BN) "নোটিফিকেশন লোগো আপডেট হয়েছে!"
+                                            else "Notification logo updated!"
+                                        } else {
+                                            if (language == AppLanguage.BN) "নোটিফিকেশন লোগো পড়া যায়নি"
+                                            else "Failed to read notification logo"
+                                        }
+                                    )
+                                }
                             },
                             onClearNotifLogo = { onClearNotificationLogo(project) },
                             onInjectUserHtml = { updatedHtml -> onHtmlChanged(project, updatedHtml) },
