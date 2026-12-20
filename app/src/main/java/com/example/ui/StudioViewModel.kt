@@ -97,6 +97,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private var initialDeviceSyncDone = false
 
     init {
+        com.example.data.local.ProjectHtmlStore.init(application)
         viewModelScope.launch {
             try {
                 preferences.syncWithRemoteDeviceLedger()
@@ -303,70 +304,121 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     return@launch
                 }
             }
-            val fileResult = withContext(Dispatchers.IO) {
+            val meta = withContext(Dispatchers.IO) {
                 runCatching {
                     val resolver = getApplication<Application>().contentResolver
-                    val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: throw IllegalStateException("Cannot read selected file")
                     val fileName = resolveFileName(uri) ?: "index.html"
-                    val isZip = fileName.endsWith(".zip", ignoreCase = true) ||
-                        (bytes.size >= 4 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte())
-                    Triple(fileName, bytes, isZip)
+                    val header = ByteArray(4)
+                    val readLen = resolver.openInputStream(uri)?.use { it.read(header) } ?: -1
+                    val isZipHeader = readLen >= 4 && header[0] == 'P'.code.toByte() && header[1] == 'K'.code.toByte()
+                    val isZip = fileName.endsWith(".zip", ignoreCase = true) || isZipHeader
+                    fileName to isZip
                 }
             }
-            fileResult.onSuccess { (fileName, bytes, isZip) ->
+            meta.onSuccess { (fileName, isZip) ->
                 if (isZip) {
+                    val tempExtractId = targetProjectId ?: System.currentTimeMillis()
+                    val bundle = AssetStorageHelper.importWebsiteZipFromUri(
+                        context = getApplication(),
+                        uri = uri,
+                        projectId = tempExtractId
+                    )
+                    if (bundle == null) {
+                        if (targetProjectId == null) {
+                            AssetStorageHelper.deleteProjectAssetsDir(getApplication(), tempExtractId)
+                        }
+                        return@onSuccess
+                    }
+                    val parsed = withContext(Dispatchers.Default) {
+                        HtmlToNativeParser.parse(bundle.entryContent, fileName.substringBeforeLast('.'))
+                    }
                     val resolvedProjectId = if (targetProjectId != null) {
                         targetProjectId
                     } else {
-                        val cleanTitle = fileName.substringBeforeLast('.').take(26).ifBlank { "Web Site App" }
+                        val cleanTitle = parsed.title.take(26).ifBlank {
+                            fileName.substringBeforeLast('.').take(26).ifBlank { "Web Site App" }
+                        }
                         val createdId = repository.createProject(
                             AppProject(
                                 appName = cleanTitle,
                                 packageName = sanitizePackageName("", cleanTitle),
-                                htmlContent = TemplateCatalog.starterHtmlDefault,
-                                engineMode = RenderEngineMode.HYBRID_BRIDGE,
-                                securityOptions = SecurityCatalog.defaultEnabledIds()
-                            )
-                        )
-                        preferences.incrementProjectsCreated(repository.getProjectCount())
-                        createdId
-                    }
-                    val bundle = AssetStorageHelper.importWebsiteZipFromBytes(
-                        context = getApplication(),
-                        zipBytes = bytes,
-                        projectId = resolvedProjectId
-                    )
-                    if (bundle != null) {
-                        mutateProject(resolvedProjectId) { existing ->
-                            val parsed = HtmlToNativeParser.parse(
-                                bundle.entryContent,
-                                existing.appName
-                            )
-                            val updatedName = if (targetProjectId == null && parsed.title.isNotBlank()) {
-                                parsed.title.take(26)
-                            } else {
-                                existing.appName
-                            }
-                            existing.copy(
-                                appName = updatedName,
                                 htmlContent = bundle.entryContent,
                                 importedFileName = bundle.entryFileName,
                                 engineMode = RenderEngineMode.HYBRID_BRIDGE,
                                 sourceLanguage = if (bundle.isPhp) SourceLanguage.PHP_HYBRID else SourceLanguage.HTML,
-                                customAssets = (existing.customAssets + bundle.assets)
-                                    .distinctBy { it.fileName.lowercase() }
+                                securityOptions = SecurityCatalog.defaultEnabledIds()
                             )
+                        )
+                        // Relocate extracted asset files to the real DB project ID folder cleanly
+                        val realAssetDir = File(getApplication<Application>().filesDir, "project_assets/$createdId")
+                        val movedAssets = withContext(Dispatchers.IO) {
+                            if (!realAssetDir.exists()) realAssetDir.mkdirs()
+                            bundle.assets.map { asset ->
+                                val src = File(asset.storedPath)
+                                val dst = File(realAssetDir, src.name)
+                                if (src.exists() && src.absolutePath != dst.absolutePath) {
+                                    if (!src.renameTo(dst)) {
+                                        runCatching {
+                                            src.copyTo(dst, overwrite = true)
+                                            src.delete()
+                                        }
+                                    }
+                                    asset.copy(storedPath = dst.absolutePath)
+                                } else {
+                                    asset
+                                }
+                            }
                         }
-                        onDone(resolvedProjectId, "${bundle.entryFileName} + ${bundle.assets.size} files")
+                        AssetStorageHelper.deleteProjectAssetsDir(getApplication(), tempExtractId)
+                        mutateProject(createdId) { existing ->
+                            existing.copy(customAssets = movedAssets)
+                        }
+                        preferences.incrementProjectsCreated(repository.getProjectCount())
+                        onDone(createdId, "${bundle.entryFileName} + ${movedAssets.size} files")
+                        return@onSuccess
                     }
+
+                    mutateProject(resolvedProjectId) { existing ->
+                        existing.copy(
+                            htmlContent = bundle.entryContent,
+                            importedFileName = bundle.entryFileName,
+                            engineMode = RenderEngineMode.HYBRID_BRIDGE,
+                            sourceLanguage = if (bundle.isPhp) SourceLanguage.PHP_HYBRID else SourceLanguage.HTML,
+                            customAssets = (existing.customAssets + bundle.assets)
+                                .distinctBy { it.fileName.lowercase() }
+                        )
+                    }
+                    onDone(resolvedProjectId, "${bundle.entryFileName} + ${bundle.assets.size} files")
                     return@onSuccess
                 }
 
-                val sourceText = bytes.toString(Charsets.UTF_8)
-                val isPhp = fileName.endsWith(".php", ignoreCase = true) || PhpRuntimePreprocessor.containsPhp(sourceText)
+                // Stream single HTML / PHP file up to 10 MB safely off the main thread
+                val sourceText = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val maxBytes = 10 * 1024 * 1024
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(16 * 1024)
+                        getApplication<Application>().contentResolver.openInputStream(uri)?.use { inp ->
+                            while (true) {
+                                val n = inp.read(buf)
+                                if (n <= 0) break
+                                if (out.size() + n > maxBytes) {
+                                    throw IllegalStateException("HTML file exceeds 10 MB limit")
+                                }
+                                out.write(buf, 0, n)
+                            }
+                        }
+                        out.toString(Charsets.UTF_8.name())
+                    }.getOrNull()
+                } ?: return@onSuccess
+
+                val isPhp = withContext(Dispatchers.Default) {
+                    fileName.endsWith(".php", ignoreCase = true) || PhpRuntimePreprocessor.containsPhp(sourceText)
+                }
                 val detectedLang = if (isPhp) SourceLanguage.PHP_HYBRID else SourceLanguage.HTML
-                val parsed = HtmlToNativeParser.parse(sourceText, fileName.substringBeforeLast('.'))
+                val parsed = withContext(Dispatchers.Default) {
+                    HtmlToNativeParser.parse(sourceText, fileName.substringBeforeLast('.'))
+                }
                 if (targetProjectId != null) {
                     val updated = mutateProject(targetProjectId) { existing ->
                         existing.copy(

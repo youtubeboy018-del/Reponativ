@@ -72,7 +72,25 @@ object HtmlToNativeParser {
     private val hrRegex = Regex("<hr[^>]*/?>", RegexOption.IGNORE_CASE)
     private val tagStripRegex = Regex("<[^>]+>")
 
+    private const val LARGE_HTML_FAST_PARSE_THRESHOLD = 80_000
+
     fun parse(rawSource: String, fallbackTitle: String = "My Native App"): ParsedNativeApp {
+        if (rawSource.length > LARGE_HTML_FAST_PARSE_THRESHOLD) {
+            val headWindow = rawSource.take(32_000)
+            val title = titleRegex.find(headWindow)?.groupValues?.getOrNull(1)?.cleanText()
+                ?.takeIf { it.isNotBlank() }
+                ?: fallbackTitle
+            val themeColor = metaThemeRegex.find(headWindow)?.groupValues?.getOrNull(1)?.trim()
+            val stylesCount = countOccurrences(rawSource, "<style")
+            val scriptsCount = countOccurrences(rawSource, "<script")
+            return ParsedNativeApp(
+                title = title,
+                themeColorHex = themeColor,
+                nodes = emptyList(),
+                detectedScripts = scriptsCount,
+                detectedStyles = stylesCount
+            )
+        }
         val html = PhpRuntimePreprocessor.evaluate(rawSource, fallbackTitle)
         val stylesCount = styleRegex.findAll(html).count()
         val scriptsCount = scriptRegex.findAll(html).count()
@@ -304,4 +322,17 @@ object HtmlToNativeParser {
             .replace("&quot;", "\"")
             .replace(Regex("\\s+"), " ")
             .trim()
+
+    private fun countOccurrences(haystack: String, needle: String): Int {
+        var count = 0
+        var idx = 0
+        while (idx >= 0) {
+            idx = haystack.indexOf(needle, idx, ignoreCase = true)
+            if (idx >= 0) {
+                count++
+                idx += needle.length
+            }
+        }
+        return count
+    }
 }

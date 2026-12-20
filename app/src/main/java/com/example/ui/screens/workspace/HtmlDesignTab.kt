@@ -73,6 +73,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -86,6 +87,7 @@ import com.example.R
 import com.example.engine.AssetStorageHelper
 import com.example.engine.HtmlToNativeParser
 import com.example.engine.LogoStorageHelper
+import com.example.engine.TemplateCatalog
 import com.example.model.AppProject
 import com.example.model.CustomAssetItem
 import com.example.model.RenderEngineMode
@@ -125,16 +127,23 @@ fun HtmlDesignTab(
     onFullscreenChange: (Boolean) -> Unit,
     onFeedback: (String) -> Unit
 ) {
+    val safeEditorCharLimit = 35_000
+    val isBn = language == AppLanguage.BN
+    val clipboardContext = LocalContext.current
     var htmlDraft by remember(project.id) { mutableStateOf(project.htmlContent) }
     var lastSavedHtml by remember(project.id) { mutableStateOf(project.htmlContent) }
-    val submittedHtmlHistory = remember(project.id) { ArrayDeque<String>() }
+    val submittedHtmlDigests = remember(project.id) { ArrayDeque<String>() }
+
+    fun htmlDigest(value: String): String =
+        "${value.length}:${value.hashCode()}:${value.take(24)}:${value.takeLast(24)}"
 
     fun recordSubmittedHtml(value: String) {
-        if (submittedHtmlHistory.lastOrNull() != value) {
-            if (submittedHtmlHistory.size >= 30) {
-                submittedHtmlHistory.removeFirst()
+        val dig = htmlDigest(value)
+        if (submittedHtmlDigests.lastOrNull() != dig) {
+            if (submittedHtmlDigests.size >= 30) {
+                submittedHtmlDigests.removeFirst()
             }
-            submittedHtmlHistory.addLast(value)
+            submittedHtmlDigests.addLast(dig)
         }
     }
 
@@ -150,18 +159,49 @@ fun HtmlDesignTab(
         }
     }
 
+    fun pasteDirectFromClipboard() {
+        val cm = clipboardContext.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+        val pasted = runCatching {
+            val clip = cm?.primaryClip
+            if (clip != null && clip.itemCount > 0) {
+                clip.getItemAt(0).coerceToText(clipboardContext)?.toString()
+            } else {
+                null
+            }
+        }.getOrNull()
+        if (pasted.isNullOrBlank()) {
+            onFeedback(if (isBn) "ক্লিপবোর্ডে কোনো কোড নেই" else "Clipboard is empty")
+            return
+        }
+        val maxChars = 10 * 1024 * 1024
+        if (pasted.length > maxChars) {
+            onFeedback(if (isBn) "HTML কোড ১০ MB-এর বেশি হতে পারবে না" else "HTML exceeds 10 MB limit")
+            return
+        }
+        htmlDraft = pasted
+        lastSavedHtml = pasted
+        recordSubmittedHtml(pasted)
+        latestOnHtmlChanged(pasted)
+        val kb = (pasted.toByteArray(Charsets.UTF_8).size / 1024).coerceAtLeast(1)
+        onFeedback(
+            if (isBn) "কোড পেস্ট ও সেভ হয়েছে ($kb KB)!"
+            else "HTML pasted & saved ($kb KB)!"
+        )
+    }
+
     LaunchedEffect(project.htmlContent) {
-        if (project.htmlContent in submittedHtmlHistory) {
+        val incomingDigest = htmlDigest(project.htmlContent)
+        if (incomingDigest in submittedHtmlDigests) {
             lastSavedHtml = project.htmlContent
-        } else if (project.htmlContent != htmlDraft) {
+        } else if (project.htmlContent.length != htmlDraft.length || project.htmlContent != htmlDraft) {
             htmlDraft = project.htmlContent
             lastSavedHtml = project.htmlContent
         }
     }
 
     LaunchedEffect(htmlDraft) {
-        if (htmlDraft != lastSavedHtml) {
-            delay(250L)
+        if (htmlDraft.length <= safeEditorCharLimit && htmlDraft != lastSavedHtml) {
+            delay(300L)
             commitHtmlIfDirty()
         }
     }
@@ -347,7 +387,7 @@ fun HtmlDesignTab(
                                     },
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(44.dp)
+                                        .height(48.dp)
                                         .testTag("workspace_quick_build_button")
                                 ) {
                                     Icon(Icons.Filled.Build, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -516,6 +556,7 @@ fun HtmlDesignTab(
 
             // HTML / PHP Code Editor Card
             item(key = "editor_card") {
+                val isLargeHtml = htmlDraft.length > safeEditorCharLimit
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     shape = RoundedCornerShape(18.dp),
@@ -529,7 +570,10 @@ fun HtmlDesignTab(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
                                 Icon(Icons.Filled.Code, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                 Spacer(Modifier.width(8.dp))
                                 Text(
@@ -538,11 +582,11 @@ fun HtmlDesignTab(
                                     fontWeight = FontWeight.Bold
                                 )
                             }
-                            if (htmlDraft != lastSavedHtml) {
+                            if (!isLargeHtml && htmlDraft != lastSavedHtml) {
                                 FilledTonalButton(
                                     onClick = { commitHtmlIfDirty() },
                                     modifier = Modifier
-                                        .height(40.dp)
+                                        .height(48.dp)
                                         .testTag("save_html_button")
                                 ) {
                                     Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -552,21 +596,151 @@ fun HtmlDesignTab(
                             }
                         }
 
-                        OutlinedTextField(
-                            value = htmlDraft,
-                            onValueChange = { htmlDraft = it },
-                            textStyle = TextStyle(
-                                fontFamily = JetBrainsMonoFontFamily,
-                                fontSize = 12.sp,
-                                lineHeight = 18.sp
-                            ),
-                            minLines = 10,
-                            maxLines = 16,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("html_source_editor")
-                        )
+                        // Direct clipboard paste bypasses Compose TextField freeze on giant HTML
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { pasteDirectFromClipboard() },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("html_paste_large_button")
+                            ) {
+                                Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    if (isBn) "বড় কোড পেস্ট করুন" else "Paste Big HTML",
+                                    maxLines = 1
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = onUploadHtmlClick,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("html_import_inline_button")
+                            ) {
+                                Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    if (isBn) "ফাইল / ZIP" else "File / ZIP",
+                                    maxLines = 1
+                                )
+                            }
+                        }
+
+                        if (isLargeHtml) {
+                            val sizeKb = remember(htmlDraft.length) { (htmlDraft.length / 1024).coerceAtLeast(1) }
+                            val lineCount = remember(htmlDraft) { htmlDraft.count { it == '\n' } + 1 }
+                            val previewSlice = remember(htmlDraft) { htmlDraft.take(2_500) }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = if (isBn) {
+                                            "বড় HTML Safe Mode • ~$sizeKb KB • $lineCount লাইন"
+                                        } else {
+                                            "Large HTML Safe Mode • ~$sizeKb KB • $lineCount lines"
+                                        },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = if (isBn) {
+                                            "অ্যাপ যাতে ক্র্যাশ বা হ্যাং না করে তাই পুরো কোডটি নিরাপদে ফাইলে সেভ রাখা হয়েছে। APK/AAB বিল্ড ও প্রিভিউতে ১০০% সম্পূর্ণ কোডই কাজ করবে।"
+                                        } else {
+                                            "Full source is safely stored on disk to prevent editor crashes. 100% of your code is used in Preview and APK/AAB builds."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                            ) {
+                                Text(
+                                    text = "$previewSlice\n\n... (${htmlDraft.length - previewSlice.length} more chars safely stored)",
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 11.sp,
+                                    lineHeight = 16.sp,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier
+                                        .padding(12.dp)
+                                        .testTag("html_large_preview_text")
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilledTonalButton(
+                                    onClick = { pasteDirectFromClipboard() },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("html_replace_clipboard_button")
+                                ) {
+                                    Text(if (isBn) "নতুন কোড পেস্ট" else "Replace from Clipboard", maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        htmlDraft = TemplateCatalog.starterHtmlDefault
+                                        commitHtmlIfDirty()
+                                    },
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("html_reset_starter_button")
+                                ) {
+                                    Text(if (isBn) "রিসেট" else "Reset")
+                                }
+                            }
+                        } else {
+                            OutlinedTextField(
+                                value = htmlDraft,
+                                onValueChange = { incoming ->
+                                    if (incoming.length > safeEditorCharLimit) {
+                                        htmlDraft = incoming
+                                        lastSavedHtml = incoming
+                                        recordSubmittedHtml(incoming)
+                                        latestOnHtmlChanged(incoming)
+                                        val kb = (incoming.length / 1024).coerceAtLeast(1)
+                                        onFeedback(
+                                            if (isBn) "বড় কোড ($kb KB) Safe Mode-এ সেভ হয়েছে!"
+                                            else "Large HTML ($kb KB) saved in Safe Mode!"
+                                        )
+                                    } else {
+                                        htmlDraft = incoming
+                                    }
+                                },
+                                textStyle = TextStyle(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 12.sp,
+                                    lineHeight = 18.sp
+                                ),
+                                minLines = 10,
+                                maxLines = 16,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("html_source_editor")
+                            )
+                        }
                     }
                 }
             }

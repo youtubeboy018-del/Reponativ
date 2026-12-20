@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/icon_winterland_1797747179145"
+        android:drawable="@drawable/icon_builder_winter_1797748239113"
         android:gravity="center" />
 </layer-list>

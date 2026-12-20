@@ -112,99 +112,173 @@ object AssetStorageHelper {
         val assets: List<CustomAssetItem>
     )
 
+    private const val MAX_SINGLE_ENTRY_BYTES = 25L * 1024L * 1024L // 25 MB
+    private const val MAX_TOTAL_EXTRACTED_BYTES = 80L * 1024L * 1024L // 80 MB
+    private const val MAX_ZIP_ENTRIES = 3_000
+    private const val MAX_ENTRY_HTML_READ_BYTES = 10 * 1024 * 1024 // 10 MB
+
+    suspend fun importWebsiteZipFromUri(
+        context: Context,
+        uri: Uri,
+        projectId: Long
+    ): ImportedWebsiteBundle? = withContext(Dispatchers.IO) {
+        runCatching {
+            val assetDir = File(context.filesDir, "project_assets/$projectId")
+            val tempDir = File(context.cacheDir, "zip_stage_${projectId}_${System.nanoTime()}")
+            try {
+                val inputStream = context.contentResolver.openInputStream(uri) ?: return@withContext null
+                inputStream.use { raw ->
+                    extractZipStreamToBundle(
+                        inputStream = raw,
+                        stageDir = tempDir,
+                        finalAssetDir = assetDir
+                    )
+                }
+            } finally {
+                runCatching { tempDir.deleteRecursively() }
+            }
+        }.getOrNull()
+    }
+
     suspend fun importWebsiteZipFromBytes(
         context: Context,
         zipBytes: ByteArray,
         projectId: Long
     ): ImportedWebsiteBundle? = withContext(Dispatchers.IO) {
         runCatching {
-            val rawEntries = linkedMapOf<String, ByteArray>()
-            java.util.zip.ZipInputStream(java.io.ByteArrayInputStream(zipBytes)).use { zis ->
-                var entry = zis.nextEntry
-                while (entry != null) {
-                    if (!entry.isDirectory) {
-                        val normalized = entry.name.replace("\\", "/").trimStart('/')
-                        if (normalized.isNotEmpty() &&
-                            !normalized.startsWith("__MACOSX/") &&
-                            !normalized.endsWith(".DS_Store") &&
-                            !normalized.contains("..")
-                        ) {
-                            rawEntries[normalized] = zis.readBytes()
-                        }
-                    }
-                    zis.closeEntry()
-                    entry = zis.nextEntry
-                }
-            }
-            if (rawEntries.isEmpty()) return@withContext null
-
-            // Strip common top-level wrapper folder if every entry sits inside one directory (e.g., site/index.html)
-            val topDirs = rawEntries.keys.mapNotNull { path ->
-                val idx = path.indexOf('/')
-                if (idx > 0) path.substring(0, idx) else null
-            }.distinct()
-            val allHaveSlash = rawEntries.keys.all { it.contains('/') }
-            val prefixToStrip = if (allHaveSlash && topDirs.size == 1) "${topDirs.first()}/" else ""
-
-            val cleanEntries = linkedMapOf<String, ByteArray>()
-            rawEntries.forEach { (rawPath, data) ->
-                val stripped = if (prefixToStrip.isNotEmpty() && rawPath.startsWith(prefixToStrip)) {
-                    rawPath.removePrefix(prefixToStrip)
-                } else {
-                    rawPath
-                }
-                val clean = sanitizeAssetName(stripped)
-                if (clean.isNotEmpty()) {
-                    cleanEntries[clean] = data
-                }
-            }
-            if (cleanEntries.isEmpty()) return@withContext null
-
-            val entryKey = cleanEntries.keys.firstOrNull { it.equals("index.html", ignoreCase = true) }
-                ?: cleanEntries.keys.firstOrNull { it.equals("index.htm", ignoreCase = true) }
-                ?: cleanEntries.keys.firstOrNull { it.equals("index.php", ignoreCase = true) }
-                ?: cleanEntries.keys.firstOrNull { it.endsWith("/index.html", ignoreCase = true) }
-                ?: cleanEntries.keys
-                    .filter { k ->
-                        val l = k.lowercase(Locale.US)
-                        l.endsWith(".html") || l.endsWith(".htm") || l.endsWith(".php")
-                    }
-                    .maxByOrNull { cleanEntries[it]?.size ?: 0 }
-                ?: return@withContext null
-
-            val entryBytes = cleanEntries[entryKey] ?: return@withContext null
-            val entryText = entryBytes.toString(Charsets.UTF_8)
-            val isPhp = entryKey.endsWith(".php", ignoreCase = true) ||
-                PhpRuntimePreprocessor.containsPhp(entryText)
-
             val assetDir = File(context.filesDir, "project_assets/$projectId")
-            if (!assetDir.exists()) assetDir.mkdirs()
-
-            val savedAssets = mutableListOf<CustomAssetItem>()
-            cleanEntries.forEach { (relPath, data) ->
-                if (relPath == entryKey) return@forEach
-                val uniqueId = UUID.randomUUID().toString().take(8)
-                val diskName = "${uniqueId}_${relPath.replace('/', '_')}"
-                val outFile = File(assetDir, diskName)
-                FileOutputStream(outFile).use { it.write(data) }
-                savedAssets.add(
-                    CustomAssetItem(
-                        id = uniqueId,
-                        fileName = relPath,
-                        storedPath = outFile.absolutePath,
-                        mimeType = guessMimeType(relPath),
-                        sizeBytes = data.size.toLong()
+            val tempDir = File(context.cacheDir, "zip_stage_${projectId}_${System.nanoTime()}")
+            try {
+                java.io.ByteArrayInputStream(zipBytes).use { input ->
+                    extractZipStreamToBundle(
+                        inputStream = input,
+                        stageDir = tempDir,
+                        finalAssetDir = assetDir
                     )
-                )
+                }
+            } finally {
+                runCatching { tempDir.deleteRecursively() }
             }
-
-            ImportedWebsiteBundle(
-                entryFileName = entryKey,
-                entryContent = entryText,
-                isPhp = isPhp,
-                assets = savedAssets
-            )
         }.getOrNull()
+    }
+
+    internal fun extractZipStreamToBundle(
+        inputStream: java.io.InputStream,
+        stageDir: File,
+        finalAssetDir: File
+    ): ImportedWebsiteBundle? {
+        if (!stageDir.exists()) stageDir.mkdirs()
+        val stagedEntries = linkedMapOf<String, File>() // normalized raw path -> staged file
+        var totalExtractedBytes = 0L
+        var entryCount = 0
+        val buffer = ByteArray(16 * 1024)
+
+        java.util.zip.ZipInputStream(java.io.BufferedInputStream(inputStream, 64 * 1024)).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null && entryCount < MAX_ZIP_ENTRIES) {
+                if (!entry.isDirectory) {
+                    val normalized = entry.name.replace("\\", "/").trimStart('/')
+                    if (normalized.isNotEmpty() &&
+                        !normalized.startsWith("__MACOSX/") &&
+                        !normalized.endsWith(".DS_Store") &&
+                        normalized.split('/').none { it == ".." }
+                    ) {
+                        val outFile = File(stageDir, "e_${entryCount}.bin")
+                        var entryBytes = 0L
+                        FileOutputStream(outFile).use { fos ->
+                            while (true) {
+                                val read = zis.read(buffer)
+                                if (read <= 0) break
+                                entryBytes += read
+                                totalExtractedBytes += read
+                                if (entryBytes > MAX_SINGLE_ENTRY_BYTES || totalExtractedBytes > MAX_TOTAL_EXTRACTED_BYTES) {
+                                    throw IllegalStateException("ZIP expanded size exceeds safe limit")
+                                }
+                                fos.write(buffer, 0, read)
+                            }
+                        }
+                        stagedEntries[normalized] = outFile
+                        entryCount++
+                    }
+                }
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+        }
+        if (stagedEntries.isEmpty()) return null
+
+        // Strip common top-level wrapper folder if every entry sits inside one directory (e.g., site/index.html)
+        val topDirs = stagedEntries.keys.mapNotNull { path ->
+            val idx = path.indexOf('/')
+            if (idx > 0) path.substring(0, idx) else null
+        }.distinct()
+        val allHaveSlash = stagedEntries.keys.all { it.contains('/') }
+        val prefixToStrip = if (allHaveSlash && topDirs.size == 1) "${topDirs.first()}/" else ""
+
+        val cleanEntries = linkedMapOf<String, File>()
+        stagedEntries.forEach { (rawPath, stagedFile) ->
+            val stripped = if (prefixToStrip.isNotEmpty() && rawPath.startsWith(prefixToStrip)) {
+                rawPath.removePrefix(prefixToStrip)
+            } else {
+                rawPath
+            }
+            val clean = sanitizeAssetName(stripped)
+            if (clean.isNotEmpty()) {
+                cleanEntries[clean] = stagedFile
+            }
+        }
+        if (cleanEntries.isEmpty()) return null
+
+        val entryKey = cleanEntries.keys.firstOrNull { it.equals("index.html", ignoreCase = true) }
+            ?: cleanEntries.keys.firstOrNull { it.equals("index.htm", ignoreCase = true) }
+            ?: cleanEntries.keys.firstOrNull { it.equals("index.php", ignoreCase = true) }
+            ?: cleanEntries.keys.firstOrNull { it.endsWith("/index.html", ignoreCase = true) }
+            ?: cleanEntries.keys
+                .filter { k ->
+                    val l = k.lowercase(Locale.US)
+                    l.endsWith(".html") || l.endsWith(".htm") || l.endsWith(".php")
+                }
+                .maxByOrNull { cleanEntries[it]?.length() ?: 0L }
+            ?: return null
+
+        val entryFile = cleanEntries[entryKey] ?: return null
+        if (entryFile.length() > MAX_ENTRY_HTML_READ_BYTES) {
+            throw IllegalStateException("Entry HTML file exceeds 10 MB limit")
+        }
+        val entryText = entryFile.readText(Charsets.UTF_8)
+        val isPhp = entryKey.endsWith(".php", ignoreCase = true) ||
+            PhpRuntimePreprocessor.containsPhp(entryText)
+
+        if (!finalAssetDir.exists()) finalAssetDir.mkdirs()
+
+        val savedAssets = mutableListOf<CustomAssetItem>()
+        cleanEntries.forEach { (relPath, stagedFile) ->
+            if (relPath == entryKey) return@forEach
+            val uniqueId = UUID.randomUUID().toString().take(8)
+            val diskName = "${uniqueId}_${relPath.replace('/', '_')}"
+            val outFile = File(finalAssetDir, diskName)
+            if (!stagedFile.renameTo(outFile)) {
+                stagedFile.inputStream().use { inp ->
+                    FileOutputStream(outFile).use { out -> inp.copyTo(out, bufferSize = 16 * 1024) }
+                }
+            }
+            savedAssets.add(
+                CustomAssetItem(
+                    id = uniqueId,
+                    fileName = relPath,
+                    storedPath = outFile.absolutePath,
+                    mimeType = guessMimeType(relPath),
+                    sizeBytes = outFile.length()
+                )
+            )
+        }
+
+        return ImportedWebsiteBundle(
+            entryFileName = entryKey,
+            entryContent = entryText,
+            isPhp = isPhp,
+            assets = savedAssets
+        )
     }
 
     private fun resolveFileName(context: Context, uri: Uri): String? {

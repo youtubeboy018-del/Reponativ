@@ -33,18 +33,24 @@ class ProjectRepository(private val projectDao: ProjectDao) {
 
     suspend fun createProject(project: AppProject): Long {
         val now = System.currentTimeMillis()
-        val entity = project.copy(createdAt = now, updatedAt = now).toEntity()
+        val entity = project.copy(createdAt = now, updatedAt = now).toEntity(existing = null)
         return projectDao.insertProject(entity)
     }
 
     suspend fun updateProject(project: AppProject) {
-        val entity = project.copy(updatedAt = System.currentTimeMillis()).toEntity()
+        val existing = projectDao.getProjectById(project.id)
+        val entity = project.copy(updatedAt = System.currentTimeMillis()).toEntity(existing = existing)
         projectDao.updateProject(entity)
     }
 
     suspend fun getProjectCount(): Int = projectDao.getProjectCount()
 
     suspend fun deleteProject(projectId: Long) {
+        val existing = projectDao.getProjectById(projectId)
+        com.example.data.local.ProjectHtmlStore.deleteBlobsFor(
+            htmlRef = existing?.htmlContent,
+            assetsRef = existing?.customAssetsJson
+        )
         projectDao.deleteProjectById(projectId)
     }
 
@@ -59,19 +65,21 @@ class ProjectRepository(private val projectDao: ProjectDao) {
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .toSet()
+        val rawAssetsJson = com.example.data.local.ProjectHtmlStore.decodeAssetsJsonFromDb(customAssetsJson)
         val assets = runCatching {
-            json.decodeFromString<List<CustomAssetItem>>(customAssetsJson)
+            json.decodeFromString<List<CustomAssetItem>>(rawAssetsJson)
         }.getOrDefault(emptyList())
         val notifConfig = runCatching {
             json.decodeFromString<CustomNotificationConfig>(notificationConfigJson)
         }.getOrDefault(CustomNotificationConfig())
+        val resolvedHtml = com.example.data.local.ProjectHtmlStore.decodeHtmlFromDb(htmlContent)
         return AppProject(
             id = id,
             appName = appName,
             packageName = packageName,
             versionName = versionName,
             versionCode = versionCode,
-            htmlContent = htmlContent,
+            htmlContent = resolvedHtml,
             enabledPermissions = perms,
             accentColorHex = accentColorHex,
             engineMode = runCatching { RenderEngineMode.valueOf(engineMode) }
@@ -97,8 +105,18 @@ class ProjectRepository(private val projectDao: ProjectDao) {
         )
     }
 
-    private fun AppProject.toEntity(): ProjectEntity {
-        val assetsJson = runCatching { json.encodeToString(customAssets) }.getOrDefault("[]")
+    private fun AppProject.toEntity(existing: ProjectEntity?): ProjectEntity {
+        val rawAssetsJson = runCatching { json.encodeToString(customAssets) }.getOrDefault("[]")
+        val encodedAssetsJson = com.example.data.local.ProjectHtmlStore.encodeAssetsJsonForDb(
+            projectId = id,
+            rawJson = rawAssetsJson,
+            existingDbRef = existing?.customAssetsJson
+        )
+        val encodedHtml = com.example.data.local.ProjectHtmlStore.encodeHtmlForDb(
+            projectId = id,
+            rawHtml = htmlContent,
+            existingDbRef = existing?.htmlContent
+        )
         val notifJson = runCatching { json.encodeToString(notificationConfig) }.getOrDefault("{}")
         return ProjectEntity(
             id = id,
@@ -106,7 +124,7 @@ class ProjectRepository(private val projectDao: ProjectDao) {
             packageName = packageName,
             versionName = versionName,
             versionCode = versionCode,
-            htmlContent = htmlContent,
+            htmlContent = encodedHtml,
             enabledPermissionsCsv = enabledPermissions.joinToString(","),
             accentColorHex = accentColorHex,
             engineMode = engineMode.name,
@@ -117,7 +135,7 @@ class ProjectRepository(private val projectDao: ProjectDao) {
             sourceLanguage = sourceLanguage.name,
             phpEndpointUrl = phpEndpointUrl,
             securityOptionsCsv = securityOptions.joinToString(","),
-            customAssetsJson = assetsJson,
+            customAssetsJson = encodedAssetsJson,
             notificationConfigJson = notifJson,
             lastApkPath = lastApkPath,
             lastAabPath = lastAabPath,

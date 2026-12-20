@@ -1,7 +1,9 @@
 package com.example
 
+import com.example.data.local.ProjectHtmlStore
 import com.example.engine.AdminNotificationApi
 import com.example.engine.AppSeason
+import com.example.engine.AssetStorageHelper
 import com.example.engine.BinaryManifestCompiler
 import com.example.engine.DeviceQuotaGuard
 import com.example.engine.HtmlToNativeParser
@@ -32,7 +34,9 @@ import org.junit.Test
 import java.io.File
 import java.util.Calendar
 import java.util.TimeZone
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 
 class HopeNativeEngineTest {
 
@@ -923,5 +927,83 @@ class HopeNativeEngineTest {
         assertTrue(html.contains("https://ff-tourney-demo-default-rtdb.firebaseio.com"))
         assertTrue(html.contains("runAutoSenderTick"))
     }
+
+    @Test
+    fun largeHtmlOffloadFastParserAndStreamingZipWork() {
+        // 1. ProjectHtmlStore offloads > 40 KB HTML and > 60 KB assets manifest and cleans them up on delete
+        val largeHtmlBody = buildString {
+            append("<!doctype html><html><head><title>Mega App</title><meta name=\"theme-color\" content=\"#0A1E3D\">")
+            append("<style>body{margin:0}</style></head><body>")
+            repeat(12_000) { idx ->
+                append("<div class=\"row\">Item #$idx - Faysal Native Large HTML Payload Check</div>\n")
+            }
+            append("<script>console.log('ok');</script></body></html>")
+        }
+        assertTrue(largeHtmlBody.length > 600_000)
+
+        val htmlRef = ProjectHtmlStore.encodeHtmlForDb(projectId = 9001L, rawHtml = largeHtmlBody)
+        assertTrue(htmlRef.startsWith(ProjectHtmlStore.HTML_FILE_PREFIX))
+        val decodedHtml = ProjectHtmlStore.decodeHtmlFromDb(htmlRef)
+        assertEquals(largeHtmlBody.length, decodedHtml.length)
+        assertEquals(largeHtmlBody, decodedHtml)
+
+        val largeAssetsJson = "[" + (1..2_000).joinToString(",") { i ->
+            """{"id":"a$i","fileName":"img/asset_$i.png","storedPath":"/tmp/a_$i.png","mimeType":"image/png","sizeBytes":1024}"""
+        } + "]"
+        assertTrue(largeAssetsJson.length > ProjectHtmlStore.INLINE_ASSETS_LIMIT_CHARS)
+        val assetsRef = ProjectHtmlStore.encodeAssetsJsonForDb(projectId = 9001L, rawJson = largeAssetsJson)
+        assertTrue(assetsRef.startsWith(ProjectHtmlStore.ASSETS_FILE_PREFIX))
+        assertEquals(largeAssetsJson, ProjectHtmlStore.decodeAssetsJsonFromDb(assetsRef))
+
+        ProjectHtmlStore.deleteBlobsFor(htmlRef, assetsRef)
+        assertEquals("", ProjectHtmlStore.decodeHtmlFromDb(htmlRef))
+        assertEquals("[]", ProjectHtmlStore.decodeAssetsJsonFromDb(assetsRef))
+
+        // 2. Small HTML stays inline
+        val smallHtml = "<html><body><h1>Hi</h1></body></html>"
+        assertEquals(smallHtml, ProjectHtmlStore.encodeHtmlForDb(projectId = 9002L, rawHtml = smallHtml))
+
+        // 3. Fast large HTML parser handles 600 KB+ quickly without backtracking
+        val startMs = System.currentTimeMillis()
+        val parsed = HtmlToNativeParser.parse(largeHtmlBody, "Fallback")
+        val elapsedMs = System.currentTimeMillis() - startMs
+        assertEquals("Mega App", parsed.title)
+        assertTrue("Large HTML parse took too long: ${elapsedMs}ms", elapsedMs < 2_000L)
+
+        // 4. Streaming ZIP extraction handles multi-MB ZIP with wrapper folder & Zip-Slip guard
+        val testRoot = File("/tmp/faysal_large_zip_test").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        val zipFile = File(testRoot, "website_3mb.zip")
+        val bigAssetBytes = ByteArray(2 * 1024 * 1024) { (it % 251).toByte() }
+        val bigHtml = largeHtmlBody.toByteArray(Charsets.UTF_8)
+        ZipOutputStream(zipFile.outputStream().buffered()).use { zos ->
+            zos.putNextEntry(ZipEntry("mysite/index.html"))
+            zos.write(bigHtml)
+            zos.closeEntry()
+
+            zos.putNextEntry(ZipEntry("mysite/assets/photo..v2.png"))
+            zos.write(bigAssetBytes)
+            zos.closeEntry()
+
+            zos.putNextEntry(ZipEntry("mysite/../../evil.txt"))
+            zos.write("nope".toByteArray())
+            zos.closeEntry()
+        }
+        val stageDir = File(testRoot, "stage")
+        val outAssetsDir = File(testRoot, "out_assets")
+        val bundle = zipFile.inputStream().use { inp ->
+            AssetStorageHelper.extractZipStreamToBundle(inp, stageDir, outAssetsDir)
+        }
+        assertNotNull(bundle)
+        assertEquals("index.html", bundle!!.entryFileName)
+        assertEquals(largeHtmlBody.length, bundle.entryContent.length)
+        assertEquals(1, bundle.assets.size)
+        assertEquals("assets/photo..v2.png", bundle.assets.first().fileName)
+        assertEquals(bigAssetBytes.size.toLong(), bundle.assets.first().sizeBytes)
+        testRoot.deleteRecursively()
+    }
 }
+
 
