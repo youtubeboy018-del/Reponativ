@@ -143,9 +143,10 @@ object PremiumPlanManager {
     }
 
     /**
-     * Validates a time-bound secret key consisting of `[current time][ddMMyy]`,
-     * valid for [KEY_WINDOW_MINUTES] (0..10 minutes) from key issuance.
-     * Supports both 12-hour ("420" / "0420") and 24-hour ("1620" / "0420") prefixes.
+     * Validates a time-bound VIP secret key formatted as `ddMMyyyyHHmm`
+     * (e.g. December 20, 2026 at 12:09 => `201220261209`).
+     * Valid for [KEY_WINDOW_MINUTES] (0..10 minutes inclusive, so 12:09..12:19 is valid and 12:20 expires).
+     * Supports both 24-hour (`HH`) and 12-hour (`hh` / `h`) hour digits.
      */
     fun isSecretKeyValid(
         rawKey: String,
@@ -153,7 +154,7 @@ object PremiumPlanManager {
         timeZone: TimeZone = TimeZone.getDefault()
     ): Boolean {
         val clean = normalizeKeyInput(rawKey)
-        if (clean.length !in 9..10 || !clean.all { it.isDigit() }) {
+        if (clean.length !in 11..12 || !clean.all { it.isDigit() }) {
             return false
         }
 
@@ -163,8 +164,8 @@ object PremiumPlanManager {
             }
             val day = cal.get(Calendar.DAY_OF_MONTH)
             val month = cal.get(Calendar.MONTH) + 1
-            val year2 = cal.get(Calendar.YEAR) % 100
-            val datePart = String.format(Locale.US, "%02d%02d%02d", day, month, year2)
+            val year4 = cal.get(Calendar.YEAR)
+            val datePart = String.format(Locale.US, "%02d%02d%04d", day, month, year4)
 
             val minute = cal.get(Calendar.MINUTE)
             val minPart = String.format(Locale.US, "%02d", minute)
@@ -172,10 +173,10 @@ object PremiumPlanManager {
             val hour12 = cal.get(Calendar.HOUR).let { if (it == 0) 12 else it }
 
             val candidates = listOf(
-                "$hour12$minPart$datePart",
-                String.format(Locale.US, "%02d%s%s", hour12, minPart, datePart),
-                "$hour24$minPart$datePart",
-                String.format(Locale.US, "%02d%s%s", hour24, minPart, datePart)
+                "$datePart${String.format(Locale.US, "%02d", hour24)}$minPart",
+                "$datePart${String.format(Locale.US, "%02d", hour12)}$minPart",
+                "$datePart$hour24$minPart",
+                "$datePart$hour12$minPart"
             )
             if (clean in candidates) {
                 return true

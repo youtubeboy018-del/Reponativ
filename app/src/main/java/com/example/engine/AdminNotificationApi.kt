@@ -1,11 +1,14 @@
 package com.example.engine
 
 import com.example.model.AppProject
+import com.example.model.AutoSenderRoomSchedule
 import com.example.model.CustomNotificationConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
@@ -28,6 +31,13 @@ data class DecryptedAdminPacket(
     val sender: String,
     val title: String,
     val body: String
+)
+
+data class ParsedAdminPanelInfo(
+    val firebaseBaseUrl: String,
+    val matchPath: String,
+    val channelId: String? = null,
+    val apiSecret: String? = null
 )
 
 object AdminNotificationApi {
@@ -166,6 +176,121 @@ object AdminNotificationApi {
             )
         }
         return Result.success(candidateUrl)
+    }
+
+    /**
+     * Extracts Firebase base URL (or JSON API URL) and likely tournament/match node path
+     * from a pasted Admin Panel HTML file, Firebase Web Config snippet, google-services.json,
+     * or direct Firebase Realtime Database URL.
+     */
+    fun parseAdminPanelCodeForAutoSender(
+        rawInput: String,
+        isBn: Boolean = true
+    ): Result<ParsedAdminPanelInfo> {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) {
+            return Result.failure(
+                IllegalArgumentException(
+                    if (isBn) "আগে আপনার অ্যাডমিন প্যানেলের কোড বা Firebase URL দিন"
+                    else "Please paste your Admin Panel code or Firebase URL first"
+                )
+            )
+        }
+        val (candidateUrl, extractedChannel, extractedSecret) = extractFirebaseEndpointCandidate(trimmed)
+        if (candidateUrl.isNullOrBlank()) {
+            return Result.failure(
+                IllegalArgumentException(
+                    if (isBn) "কোড থেকে কোনো সঠিক Firebase URL পাওয়া যায়নি। অ্যাডমিন প্যানেলের HTML/JS কোড বা https://...firebaseio.com দিন"
+                    else "Could not find a valid Firebase URL in the pasted Admin Panel code."
+                )
+            )
+        }
+        val check = validateCustomEndpoint(candidateUrl)
+        if (check.isFailure) {
+            return Result.failure(
+                IllegalArgumentException(
+                    if (isBn) "শুধুমাত্র নিরাপদ HTTPS Firebase/Admin URL সাপোর্টেড"
+                    else "Only secure HTTPS Firebase/Admin URLs are supported."
+                )
+            )
+        }
+
+        // Normalize Firebase base URL (strip /fsn_notifications/*.json or trailing .json node)
+        val withoutQuery = candidateUrl.substringBefore('?')
+        val query = candidateUrl.substringAfter('?', "")
+        val normalizedBase = if (isFirebaseDatabaseEndpoint(candidateUrl)) {
+            val idxFsn = withoutQuery.indexOf("/fsn_notifications")
+            val originOrBase = when {
+                idxFsn > 0 -> withoutQuery.substring(0, idxFsn)
+                else -> runCatching {
+                    val uri = URI(withoutQuery)
+                    "${uri.scheme}://${uri.authority}"
+                }.getOrDefault(withoutQuery.trimEnd('/'))
+            }
+            if (query.isNotEmpty()) "$originOrBase?$query" else originOrBase
+        } else {
+            candidateUrl
+        }
+
+        // Auto-detect likely tournament/match node path from pasted Admin Panel HTML/JS
+        val knownPaths = listOf(
+            "tournaments", "matches", "rooms", "custom_rooms",
+            "room_details", "games", "events", "schedule", "match_list"
+        )
+        val refRegex = Regex("""(?:ref\s*\([^)]*["']|child\s*\(\s*["'])(/?(?:${knownPaths.joinToString("|")})(?:/[a-zA-Z0-9_-]+)?)["']""", RegexOption.IGNORE_CASE)
+        val detectedPath = refRegex.find(trimmed)?.groupValues?.getOrNull(1)?.trim('/')?.takeIf { it.isNotBlank() }
+            ?: knownPaths.firstOrNull { path ->
+                Regex("""["'/]$path(?:["'/]|$)""", RegexOption.IGNORE_CASE).containsMatchIn(trimmed)
+            }
+            ?: "tournaments"
+
+        return Result.success(
+            ParsedAdminPanelInfo(
+                firebaseBaseUrl = normalizedBase,
+                matchPath = detectedPath,
+                channelId = extractedChannel,
+                apiSecret = extractedSecret
+            )
+        )
+    }
+
+    fun applyAdminPanelAutoSenderConfig(
+        config: CustomNotificationConfig,
+        rawAdminPanelCode: String,
+        parsed: ParsedAdminPanelInfo
+    ): CustomNotificationConfig {
+        val ensured = ensureCredentials(config)
+        val nextEndpoint = ensured.adminCustomEndpoint.trim().ifBlank {
+            parsed.firebaseBaseUrl
+        }
+        return ensured.copy(
+            adminPushEnabled = true,
+            adminAskConnectOnLaunch = false,
+            adminChannelId = parsed.channelId?.takeIf { it.isNotBlank() } ?: ensured.adminChannelId,
+            adminApiSecret = parsed.apiSecret?.takeIf { it.isNotBlank() } ?: ensured.adminApiSecret,
+            adminCustomEndpoint = nextEndpoint,
+            adminDatabaseUrlOrCode = ensured.adminDatabaseUrlOrCode.ifBlank { parsed.firebaseBaseUrl },
+            autoSenderEnabled = true,
+            autoSenderAdminPanelCode = rawAdminPanelCode.trim(),
+            autoSenderFirebaseBaseUrl = parsed.firebaseBaseUrl,
+            autoSenderMatchPath = parsed.matchPath
+        )
+    }
+
+    private fun serializeRoomSchedulesJson(schedules: List<AutoSenderRoomSchedule>): String {
+        val arr: JsonArray = buildJsonArray {
+            schedules.forEach { item ->
+                add(buildJsonObject {
+                    put("id", item.id)
+                    put("matchName", item.matchName)
+                    put("timeHHmm", item.timeHHmm)
+                    put("roomId", item.roomId)
+                    put("roomPassword", item.roomPassword)
+                    put("sendBeforeMinutes", item.sendBeforeMinutes)
+                })
+            }
+        }
+        return arr.toString()
     }
 
     fun applyPastedApiCodeToConfig(
@@ -585,6 +710,27 @@ object AdminNotificationApi {
         val secretJs = quoteJsonString(ensured.adminApiSecret)
         val senderJs = quoteJsonString(defaultSender)
         val historyKeyJs = quoteJsonString("fsn_sms_sent_${ensured.adminChannelId}")
+        val autoStateKeyJs = quoteJsonString("fsn_auto_sender_cfg_${ensured.adminChannelId}")
+        val autoSentKeyJs = quoteJsonString("fsn_auto_sender_sent_${ensured.adminChannelId}")
+        val initialAutoBase = ensured.autoSenderFirebaseBaseUrl.ifBlank {
+            if (isFirebase) {
+                val baseOnly = finalEndpoint.substringBefore("/fsn_notifications").substringBefore('?')
+                val q = finalEndpoint.substringAfter('?', "")
+                if (q.isNotEmpty()) "$baseOnly?$q" else baseOnly
+            } else {
+                ""
+            }
+        }
+        val initialAutoEnabled = ensured.autoSenderEnabled
+        val initialAutoBaseJs = quoteJsonString(initialAutoBase)
+        val initialAutoPathJs = quoteJsonString(ensured.autoSenderMatchPath.ifBlank { "tournaments" })
+        val initialAutoLead = ensured.autoSenderLeadMinutes.coerceIn(0, 60)
+        val initialAutoTemplateJs = quoteJsonString(
+            ensured.autoSenderTemplate.ifBlank {
+                "🏆 {match} শুরু হতে যাচ্ছে!\n🆔 রুম আইডি: {roomId}\n🔑 পাসওয়ার্ড: {password}\n⏰ সময়: {time}"
+            }
+        )
+        val initialSchedulesJson = serializeRoomSchedulesJson(ensured.autoSenderSchedules)
 
         return """
 <!DOCTYPE html>
@@ -595,79 +741,138 @@ object AdminNotificationApi {
   <title>এসএমএস সেন্ডার</title>
   <style>
     :root {
-      --bg:#090e15;
-      --surface:#121b26;
-      --surface2:#0c131d;
-      --border:#233246;
-      --accent:#00dfaa;
-      --accentText:#02261c;
+      --bg:#08101c;
+      --surface:#101c2c;
+      --surface2:#0a1422;
+      --border:#21344d;
+      --accent:#38d8ff;
+      --accent2:#00dfaa;
+      --accentText:#031c26;
       --text:#f0f6fc;
-      --muted:#91a4ba;
+      --muted:#91a8c2;
       --danger:#ff6b72;
+      --warn:#ffc107;
     }
     * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
     html, body { margin:0; padding:0; min-height:100%; background:var(--bg); color:var(--text); }
-    .wrap { max-width:520px; margin:0 auto; padding:16px 16px 28px; display:flex; flex-direction:column; gap:14px; }
+    .wrap { max-width:540px; margin:0 auto; padding:16px 15px 34px; display:flex; flex-direction:column; gap:13px; }
     .hero {
-      background:linear-gradient(135deg,#0f2229 0%,#121b26 60%,#162436 100%);
-      border:1px solid rgba(0,223,170,.38);
+      background:linear-gradient(135deg,#0d2542 0%,#101c2c 58%,#102a36 100%);
+      border:1px solid rgba(56,216,255,.38);
       border-radius:18px;
-      padding:16px;
+      padding:15px;
     }
     .pill {
       display:inline-flex; align-items:center; gap:6px;
-      background:rgba(0,223,170,.14); color:var(--accent);
+      background:rgba(0,223,170,.14); color:var(--accent2);
       border:1px solid rgba(0,223,170,.32);
       border-radius:999px; padding:4px 10px; font-size:11px; font-weight:700;
       margin-bottom:8px;
     }
-    .dot { width:7px; height:7px; border-radius:50%; background:var(--accent); display:inline-block; }
+    .dot { width:7px; height:7px; border-radius:50%; background:var(--accent2); display:inline-block; }
     h1 { margin:0 0 4px; font-size:21px; font-weight:800; letter-spacing:-.2px; }
     .sub { margin:0; font-size:13px; color:var(--muted); line-height:1.45; }
     .target { margin-top:8px; font-size:12px; color:#c8d8ea; background:rgba(255,255,255,.04); border-radius:10px; padding:8px 10px; border:1px solid var(--border); word-break:break-all; }
+    .tabs {
+      display:grid; grid-template-columns:1fr 1fr; gap:8px;
+      background:var(--surface); border:1px solid var(--border);
+      padding:6px; border-radius:14px;
+    }
+    .tabBtn {
+      min-height:44px; border:0; border-radius:10px;
+      background:transparent; color:var(--muted);
+      font-size:13px; font-weight:700; cursor:pointer;
+      transition:all .15s;
+    }
+    .tabBtn.active {
+      background:var(--accent2); color:var(--accentText);
+    }
+    .panel { display:none; flex-direction:column; gap:13px; }
+    .panel.active { display:flex; }
     .card {
       background:var(--surface);
       border:1px solid var(--border);
       border-radius:18px;
-      padding:16px;
+      padding:15px;
       display:flex;
       flex-direction:column;
-      gap:12px;
+      gap:11px;
     }
+    .rowBetween { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+    .row2 { display:grid; grid-template-columns:1fr 1fr; gap:9px; }
     label { display:block; font-size:12px; font-weight:700; color:var(--muted); margin-bottom:5px; }
-    input, textarea {
+    input, textarea, select {
       width:100%; background:var(--surface2); color:var(--text);
-      border:1px solid var(--border); border-radius:13px;
-      padding:12px 13px; font-size:15px; outline:none;
+      border:1px solid var(--border); border-radius:12px;
+      padding:11px 12px; font-size:14px; outline:none;
       transition:border-color .15s;
     }
-    textarea { min-height:128px; resize:vertical; line-height:1.45; }
-    input:focus, textarea:focus { border-color:var(--accent); }
+    textarea { min-height:110px; resize:vertical; line-height:1.45; }
+    input:focus, textarea:focus, select:focus { border-color:var(--accent2); }
     .sendBtn {
-      width:100%; min-height:50px; background:var(--accent); color:var(--accentText);
-      border:0; border-radius:14px; padding:13px 16px;
-      font-size:16px; font-weight:800; cursor:pointer;
+      width:100%; min-height:48px; background:var(--accent2); color:var(--accentText);
+      border:0; border-radius:13px; padding:12px 15px;
+      font-size:15px; font-weight:800; cursor:pointer;
       display:flex; align-items:center; justify-content:center; gap:8px;
     }
-    .sendBtn:disabled { opacity:.6; cursor:not-allowed; }
+    .secBtn {
+      width:100%; min-height:44px; background:rgba(56,216,255,.14); color:var(--accent);
+      border:1px solid rgba(56,216,255,.38); border-radius:12px; padding:10px 12px;
+      font-size:13px; font-weight:700; cursor:pointer;
+    }
+    .sendBtn:disabled, .secBtn:disabled { opacity:.6; cursor:not-allowed; }
+    .switchWrap {
+      position:relative; display:inline-block; width:50px; height:28px; flex-shrink:0;
+    }
+    .switchWrap input { opacity:0; width:0; height:0; }
+    .slider {
+      position:absolute; cursor:pointer; inset:0; background:#23354c;
+      border-radius:999px; transition:.2s;
+    }
+    .slider:before {
+      position:absolute; content:""; height:22px; width:22px; left:3px; bottom:3px;
+      background:#dce8f7; border-radius:50%; transition:.2s;
+    }
+    .switchWrap input:checked + .slider { background:var(--accent2); }
+    .switchWrap input:checked + .slider:before { transform:translateX(22px); background:#031c26; }
     .status {
       display:none; font-size:13px; font-weight:600; line-height:1.45;
       padding:10px 12px; border-radius:12px;
     }
-    .status.ok { display:block; background:rgba(0,223,170,.12); color:var(--accent); border:1px solid rgba(0,223,170,.35); }
+    .status.ok { display:block; background:rgba(0,223,170,.12); color:var(--accent2); border:1px solid rgba(0,223,170,.35); }
     .status.err { display:block; background:rgba(255,107,114,.12); color:var(--danger); border:1px solid rgba(255,107,114,.35); }
-    .status.info { display:block; background:rgba(145,164,186,.10); color:#d2e0ef; border:1px solid var(--border); }
-    .historyHead { display:flex; align-items:center; justify-content:space-between; }
+    .status.info { display:block; background:rgba(56,216,255,.10); color:#d2e8ff; border:1px solid rgba(56,216,255,.32); }
     .historyHead h2 { margin:0; font-size:15px; font-weight:700; }
-    .clearBtn { background:transparent; color:var(--muted); border:1px solid var(--border); border-radius:9px; padding:5px 10px; font-size:11px; cursor:pointer; }
+    .clearBtn { background:transparent; color:var(--muted); border:1px solid var(--border); border-radius:9px; padding:6px 10px; font-size:11px; cursor:pointer; }
+    .delBtn { background:rgba(255,107,114,.12); color:var(--danger); border:1px solid rgba(255,107,114,.35); border-radius:8px; padding:5px 9px; font-size:11px; font-weight:700; cursor:pointer; }
     .histItem {
       background:var(--surface2); border:1px solid var(--border);
       border-radius:12px; padding:10px 12px;
     }
-    .histTitle { font-size:13px; font-weight:700; color:var(--accent); margin-bottom:2px; }
+    .histTitle { font-size:13px; font-weight:700; color:var(--accent2); margin-bottom:2px; }
     .histBody { font-size:13px; color:var(--text); white-space:pre-wrap; word-break:break-word; }
     .histTime { font-size:11px; color:var(--muted); margin-top:4px; }
     .empty { font-size:12px; color:var(--muted); margin:0; }
+    .badgeSmall {
+      display:inline-block; font-size:11px; font-weight:700; padding:3px 8px;
+      border-radius:999px; background:rgba(255,193,7,.16); color:var(--warn);
+      border:1px solid rgba(255,193,7,.35);
+    }
+    .badgeLive {
+      background:rgba(0,223,170,.16); color:var(--accent2);
+      border-color:rgba(0,223,170,.35);
+    }
+    .modalBack {
+      display:none; position:fixed; inset:0; z-index:99;
+      background:rgba(4,9,16,.82); align-items:center; justify-content:center; padding:16px;
+    }
+    .modalBack.open { display:flex; }
+    .modalBox {
+      width:100%; max-width:460px; background:var(--surface);
+      border:1px solid rgba(56,216,255,.45); border-radius:18px;
+      padding:18px; display:flex; flex-direction:column; gap:12px;
+    }
+    .modalTitle { margin:0; font-size:17px; font-weight:800; }
   </style>
 </head>
 <body>
@@ -675,29 +880,124 @@ object AdminNotificationApi {
     <div class="hero">
       <div class="pill"><span class="dot"></span>${if (isFirebase) "Firebase Connected" else "Live Relay Connected"}</div>
       <h1>এসএমএস সেন্ডার</h1>
-      <p class="sub">${if (isBn) "এখানে মেসেজ লিখে সেন্ড চাপলেই $targetAppEsc অ্যাপ ব্যবহারকারী সবার ফোনে চলে যাবে।" else "Write a message below and tap Send to deliver instantly to all $targetAppEsc users."}</p>
+      <p class="sub">${if (isBn) "ম্যানুয়ালি এসএমএস পাঠান অথবা অটোমেটিক সেন্ডার চালু করে টুর্নামেন্টের রুম আইডি ও পাসওয়ার্ড সময়মতো অটো পাঠান।" else "Send SMS manually or enable Auto Sender to deliver Tournament Room ID & Password automatically on schedule."}</p>
       <div class="target">App: <strong>$targetAppEsc</strong> • Server: $hostEsc</div>
     </div>
 
-    <div class="card">
-      <div>
-        <label for="titleInput">${if (isBn) "শিরোনাম / টাইটেল (ঐচ্ছিক)" else "Title (Optional)"}</label>
-        <input id="titleInput" type="text" maxlength="160" placeholder="${if (isBn) "যেমন: জরুরি নোটিশ বা অফার" else "e.g. Important Update"}" />
-      </div>
-      <div>
-        <label for="bodyInput">${if (isBn) "এসএমএস লিখুন" else "Write SMS Message"}</label>
-        <textarea id="bodyInput" maxlength="1200" placeholder="${if (isBn) "সবার কাছে পাঠানোর জন্য আপনার এসএমএস এখানে লিখুন..." else "Type your SMS message for all users..."}"></textarea>
-      </div>
-      <button id="sendBtn" class="sendBtn" type="button">${if (isBn) "সবার কাছে সেন্ড করুন" else "Send SMS to All"}</button>
-      <div id="statusBox" class="status"></div>
+    <div class="tabs">
+      <button id="tabManualBtn" class="tabBtn active" type="button">${if (isBn) "ম্যানুয়াল এসএমএস" else "Manual SMS"}</button>
+      <button id="tabAutoBtn" class="tabBtn" type="button">${if (isBn) "অটোমেটিক সেন্ডার" else "Auto Sender"}</button>
     </div>
 
-    <div class="card">
-      <div class="historyHead">
-        <h2>${if (isBn) "পাঠানো এসএমএস তালিকা" else "Sent SMS History"}</h2>
-        <button id="clearHistBtn" class="clearBtn" type="button">${if (isBn) "মুছুন" else "Clear"}</button>
+    <!-- Manual SMS Tab -->
+    <div id="panelManual" class="panel active">
+      <div class="card">
+        <div>
+          <label for="titleInput">${if (isBn) "শিরোনাম / টাইটেল (ঐচ্ছিক)" else "Title (Optional)"}</label>
+          <input id="titleInput" type="text" maxlength="160" placeholder="${if (isBn) "যেমন: জরুরি নোটিশ বা অফার" else "e.g. Important Update"}" />
+        </div>
+        <div>
+          <label for="bodyInput">${if (isBn) "এসএমএস লিখুন" else "Write SMS Message"}</label>
+          <textarea id="bodyInput" maxlength="1200" placeholder="${if (isBn) "সবার কাছে পাঠানোর জন্য আপনার এসএমএস এখানে লিখুন..." else "Type your SMS message for all users..."}"></textarea>
+        </div>
+        <button id="sendBtn" class="sendBtn" type="button">${if (isBn) "সবার কাছে সেন্ড করুন" else "Send SMS to All"}</button>
+        <div id="statusBox" class="status"></div>
       </div>
-      <div id="historyList" style="display:flex;flex-direction:column;gap:8px;"></div>
+
+      <div class="card">
+        <div class="rowBetween historyHead">
+          <h2>${if (isBn) "পাঠানো এসএমএস তালিকা" else "Sent SMS History"}</h2>
+          <button id="clearHistBtn" class="clearBtn" type="button">${if (isBn) "মুছুন" else "Clear"}</button>
+        </div>
+        <div id="historyList" style="display:flex;flex-direction:column;gap:8px;"></div>
+      </div>
+    </div>
+
+    <!-- Automatic Tournament Room ID/Password Sender Tab -->
+    <div id="panelAuto" class="panel">
+      <div class="card">
+        <div class="rowBetween">
+          <div>
+            <div style="font-size:16px;font-weight:800;">${if (isBn) "অটোমেটিক মেসেজ সেন্ডার" else "Automatic Message Sender"}</div>
+            <div id="autoStatusBadge" class="badgeSmall" style="margin-top:4px;">${if (isBn) "বন্ধ আছে" else "Paused"}</div>
+          </div>
+          <label class="switchWrap" aria-label="Toggle Auto Sender">
+            <input id="autoEnabledSwitch" type="checkbox" />
+            <span class="slider"></span>
+          </label>
+        </div>
+        <p class="sub">${if (isBn) "চালু করলে আপনার অ্যাডমিন প্যানেলের কোড চাইবে। এরপর ম্যাচের সময় হলে অটোমেটিক রুম আইডি ও পাসওয়ার্ড সবার ফোনে চলে যাবে।" else "Turn ON and enter your Admin Panel code. Room ID & Password will be sent automatically to all users when match time arrives."}</p>
+        <div id="autoPanelSummary" class="target" style="margin-top:0;display:none;"></div>
+        <div class="row2">
+          <button id="openAdminCodeModalBtn" class="secBtn" type="button">${if (isBn) "অ্যাডমিন প্যানেল কোড" else "Admin Panel Code"}</button>
+          <button id="syncNowBtn" class="secBtn" type="button">${if (isBn) "এখনই চেক করুন" else "Check Matches Now"}</button>
+        </div>
+        <div class="row2">
+          <div>
+            <label for="autoPathInput">${if (isBn) "ম্যাচ নোড পাথ" else "Match Node Path"}</label>
+            <input id="autoPathInput" type="text" placeholder="tournaments" />
+          </div>
+          <div>
+            <label for="autoLeadSelect">${if (isBn) "কত আগে পাঠাবে" else "Send Timing"}</label>
+            <select id="autoLeadSelect">
+              <option value="0">${if (isBn) "ঠিক সময়ে (0 মিঃ)" else "Exact time (0m)"}</option>
+              <option value="5">${if (isBn) "৫ মিনিট আগে" else "5 min before"}</option>
+              <option value="10">${if (isBn) "১০ মিনিট আগে" else "10 min before"}</option>
+              <option value="15">${if (isBn) "১৫ মিনিট আগে" else "15 min before"}</option>
+            </select>
+          </div>
+        </div>
+        <div id="autoStatusBox" class="status"></div>
+      </div>
+
+      <div class="card">
+        <div class="rowBetween historyHead">
+          <h2>${if (isBn) "কুইক রুম শিডিউল যোগ করুন" else "Add Quick Room Schedule"}</h2>
+        </div>
+        <div class="row2">
+          <div>
+            <label for="schedMatchInput">${if (isBn) "ম্যাচের নাম" else "Match Name"}</label>
+            <input id="schedMatchInput" type="text" placeholder="${if (isBn) "যেমন: স্কোয়াড ম্যাচ ১" else "e.g. Squad Match 1"}" />
+          </div>
+          <div>
+            <label for="schedTimeInput">${if (isBn) "ম্যাচের সময়" else "Match Time"}</label>
+            <input id="schedTimeInput" type="time" value="20:00" />
+          </div>
+        </div>
+        <div class="row2">
+          <div>
+            <label for="schedRoomInput">${if (isBn) "রুম আইডি" else "Room ID"}</label>
+            <input id="schedRoomInput" type="text" placeholder="12345678" />
+          </div>
+          <div>
+            <label for="schedPassInput">${if (isBn) "রুম পাসওয়ার্ড" else "Password"}</label>
+            <input id="schedPassInput" type="text" placeholder="5566" />
+          </div>
+        </div>
+        <button id="addScheduleBtn" class="sendBtn" type="button">${if (isBn) "অটো শিডিউলে যোগ করুন" else "Add Auto Schedule"}</button>
+        <div id="scheduleList" style="display:flex;flex-direction:column;gap:8px;"></div>
+      </div>
+
+      <div class="card">
+        <div class="rowBetween historyHead">
+          <h2>${if (isBn) "সার্ভার থেকে পাওয়া ম্যাচসমূহ" else "Detected Server Matches"}</h2>
+        </div>
+        <div id="serverMatchList" style="display:flex;flex-direction:column;gap:8px;"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Admin Panel Code Modal -->
+  <div id="adminCodeModal" class="modalBack">
+    <div class="modalBox">
+      <h3 class="modalTitle">${if (isBn) "অ্যাডমিন প্যানেলের কোড দিন" else "Enter Admin Panel Code"}</h3>
+      <p class="sub">${if (isBn) "আপনার টুর্নামেন্ট অ্যাডমিন প্যানেলের HTML/JS কোড অথবা Firebase Database URL পেস্ট করুন। সিস্টেম নিজে থেকেই ম্যাচ, রুম আইডি ও পাসওয়ার্ড চিনে নিবে।" else "Paste your Tournament Admin Panel HTML/JS code or Firebase Database URL so Auto Sender can detect match times, Room IDs & Passwords."}</p>
+      <textarea id="adminCodeTextarea" style="min-height:130px;font-family:monospace;font-size:12px;" placeholder="https://your-project-default-rtdb.firebaseio.com  অথবা  firebaseConfig / Admin Panel HTML..."></textarea>
+      <div id="modalErrBox" class="status"></div>
+      <div class="row2">
+        <button id="modalCancelBtn" class="secBtn" type="button">${if (isBn) "বাতিল" else "Cancel"}</button>
+        <button id="modalContinueBtn" class="sendBtn" type="button">${if (isBn) "কন্টিনিউ" else "Continue"}</button>
+      </div>
     </div>
   </div>
 
@@ -708,8 +1008,23 @@ object AdminNotificationApi {
       apiSecret: $secretJs,
       defaultSender: $senderJs,
       isFirebase: $isFirebase,
-      historyKey: $historyKeyJs
+      historyKey: $historyKeyJs,
+      autoStateKey: $autoStateKeyJs,
+      autoSentKey: $autoSentKeyJs,
+      initialAuto: {
+        enabled: $initialAutoEnabled,
+        firebaseBaseUrl: $initialAutoBaseJs,
+        matchPath: $initialAutoPathJs,
+        leadMinutes: $initialAutoLead,
+        template: $initialAutoTemplateJs,
+        schedules: $initialSchedulesJson
+      }
     };
+
+    const tabManualBtn = document.getElementById("tabManualBtn");
+    const tabAutoBtn = document.getElementById("tabAutoBtn");
+    const panelManual = document.getElementById("panelManual");
+    const panelAuto = document.getElementById("panelAuto");
 
     const titleEl = document.getElementById("titleInput");
     const bodyEl = document.getElementById("bodyInput");
@@ -718,11 +1033,88 @@ object AdminNotificationApi {
     const historyList = document.getElementById("historyList");
     const clearHistBtn = document.getElementById("clearHistBtn");
 
+    const autoEnabledSwitch = document.getElementById("autoEnabledSwitch");
+    const autoStatusBadge = document.getElementById("autoStatusBadge");
+    const autoPanelSummary = document.getElementById("autoPanelSummary");
+    const autoPathInput = document.getElementById("autoPathInput");
+    const autoLeadSelect = document.getElementById("autoLeadSelect");
+    const autoStatusBox = document.getElementById("autoStatusBox");
+    const openAdminCodeModalBtn = document.getElementById("openAdminCodeModalBtn");
+    const syncNowBtn = document.getElementById("syncNowBtn");
+
+    const schedMatchInput = document.getElementById("schedMatchInput");
+    const schedTimeInput = document.getElementById("schedTimeInput");
+    const schedRoomInput = document.getElementById("schedRoomInput");
+    const schedPassInput = document.getElementById("schedPassInput");
+    const addScheduleBtn = document.getElementById("addScheduleBtn");
+    const scheduleList = document.getElementById("scheduleList");
+    const serverMatchList = document.getElementById("serverMatchList");
+
+    const adminCodeModal = document.getElementById("adminCodeModal");
+    const adminCodeTextarea = document.getElementById("adminCodeTextarea");
+    const modalErrBox = document.getElementById("modalErrBox");
+    const modalCancelBtn = document.getElementById("modalCancelBtn");
+    const modalContinueBtn = document.getElementById("modalContinueBtn");
+
     ${embeddedPureJsCryptoEngine()}
 
-    function setStatus(kind, msg) {
-      statusBox.className = "status " + kind;
-      statusBox.textContent = msg;
+    function switchTab(tab) {
+      const isAuto = tab === "auto";
+      tabManualBtn.classList.toggle("active", !isAuto);
+      tabAutoBtn.classList.toggle("active", isAuto);
+      panelManual.classList.toggle("active", !isAuto);
+      panelAuto.classList.toggle("active", isAuto);
+    }
+    tabManualBtn.addEventListener("click", function () { switchTab("manual"); });
+    tabAutoBtn.addEventListener("click", function () { switchTab("auto"); });
+
+    function setBox(el, kind, msg) {
+      el.className = "status " + kind;
+      el.textContent = msg;
+    }
+
+    function loadAutoState() {
+      try {
+        const raw = localStorage.getItem(FSN_SENDER_CFG.autoStateKey);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === "object") {
+            return {
+              enabled: !!parsed.enabled,
+              firebaseBaseUrl: String(parsed.firebaseBaseUrl || FSN_SENDER_CFG.initialAuto.firebaseBaseUrl || ""),
+              matchPath: String(parsed.matchPath || FSN_SENDER_CFG.initialAuto.matchPath || "tournaments"),
+              leadMinutes: Number(parsed.leadMinutes != null ? parsed.leadMinutes : FSN_SENDER_CFG.initialAuto.leadMinutes) || 0,
+              template: String(parsed.template || FSN_SENDER_CFG.initialAuto.template),
+              schedules: Array.isArray(parsed.schedules) ? parsed.schedules : []
+            };
+          }
+        }
+      } catch (_) {}
+      return JSON.parse(JSON.stringify(FSN_SENDER_CFG.initialAuto));
+    }
+
+    let autoState = loadAutoState();
+    function saveAutoState() {
+      try { localStorage.setItem(FSN_SENDER_CFG.autoStateKey, JSON.stringify(autoState)); } catch (_) {}
+    }
+
+    function loadSentMap() {
+      try {
+        const obj = JSON.parse(localStorage.getItem(FSN_SENDER_CFG.autoSentKey) || "{}");
+        return obj && typeof obj === "object" ? obj : {};
+      } catch (_) { return {}; }
+    }
+    function markAutoSent(key) {
+      const map = loadSentMap();
+      map[key] = Date.now();
+      const entries = Object.keys(map);
+      if (entries.length > 200) {
+        entries.sort(function (a, b) { return map[a] - map[b]; }).slice(0, entries.length - 150).forEach(function (k) { delete map[k]; });
+      }
+      try { localStorage.setItem(FSN_SENDER_CFG.autoSentKey, JSON.stringify(map)); } catch (_) {}
+    }
+    function isAutoAlreadySent(key) {
+      return !!loadSentMap()[key];
     }
 
     function loadHistory() {
@@ -766,7 +1158,7 @@ object AdminNotificationApi {
         const items = loadHistory();
         const nowStr = new Date().toLocaleString();
         items.unshift({ title: title, body: body, time: nowStr });
-        localStorage.setItem(FSN_SENDER_CFG.historyKey, JSON.stringify(items.slice(0, 30)));
+        localStorage.setItem(FSN_SENDER_CFG.historyKey, JSON.stringify(items.slice(0, 40)));
       } catch (_) {}
       renderHistory();
     }
@@ -776,45 +1168,399 @@ object AdminNotificationApi {
       renderHistory();
     });
 
+    async function broadcastEncryptedPacket(title, body) {
+      const packet = fsnEncryptAndSign(FSN_SENDER_CFG.apiSecret, FSN_SENDER_CFG.defaultSender, title, body);
+      const res = await fetch(FSN_SENDER_CFG.endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": FSN_SENDER_CFG.isFirebase ? "application/json; charset=utf-8" : "text/plain; charset=utf-8"
+        },
+        body: FSN_SENDER_CFG.isFirebase ? JSON.stringify({ packet: packet, ts: Date.now() }) : packet
+      });
+      if (!res.ok) {
+        if (res.status === 401 || res.status === 403) {
+          throw new Error(${quoteJsonString(if (isBn) "Firebase পারমিশন ব্লক করেছে (HTTP " else "Firebase denied permission (HTTP ")} + res.status + ${quoteJsonString(if (isBn) ") — Firebase Rules-এ .read ও .write: true দিন" else ") — enable .read/.write rules in Firebase")});
+        }
+        throw new Error("HTTP " + res.status);
+      }
+      pushHistory(title, body);
+    }
+
     async function sendSmsNow() {
       const rawBody = bodyEl.value.trim();
       const rawTitle = titleEl.value.trim();
       const finalTitle = rawTitle || FSN_SENDER_CFG.defaultSender;
       if (!rawBody && !rawTitle) {
-        setStatus("err", ${quoteJsonString(if (isBn) "আগে আপনার এসএমএস লিখুন!" else "Please write your SMS first!")});
+        setBox(statusBox, "err", ${quoteJsonString(if (isBn) "আগে আপনার এসএমএস লিখুন!" else "Please write your SMS first!")});
         bodyEl.focus();
         return;
       }
       sendBtn.disabled = true;
-      setStatus("info", ${quoteJsonString(if (isBn) "সবার কাছে এসএমএস পাঠানো হচ্ছে..." else "Sending SMS to all users...")});
+      setBox(statusBox, "info", ${quoteJsonString(if (isBn) "সবার কাছে এসএমএস পাঠানো হচ্ছে..." else "Sending SMS to all users...")});
       try {
-        const packet = fsnEncryptAndSign(FSN_SENDER_CFG.apiSecret, FSN_SENDER_CFG.defaultSender, finalTitle, rawBody || finalTitle);
-        const res = await fetch(FSN_SENDER_CFG.endpoint, {
-          method: "POST",
-          headers: {
-            "Content-Type": FSN_SENDER_CFG.isFirebase ? "application/json; charset=utf-8" : "text/plain; charset=utf-8"
-          },
-          body: FSN_SENDER_CFG.isFirebase ? JSON.stringify({ packet: packet, ts: Date.now() }) : packet
-        });
-        if (!res.ok) {
-          if (res.status === 401 || res.status === 403) {
-            throw new Error(${quoteJsonString(if (isBn) "Firebase পারমিশন ব্লক করেছে (HTTP " else "Firebase denied permission (HTTP ")} + res.status + ${quoteJsonString(if (isBn) ") — Firebase Rules-এ .read ও .write: true দিন" else ") — enable .read/.write rules in Firebase")});
-          }
-          throw new Error("HTTP " + res.status);
-        }
-        pushHistory(finalTitle, rawBody || finalTitle);
+        await broadcastEncryptedPacket(finalTitle, rawBody || finalTitle);
         titleEl.value = "";
         bodyEl.value = "";
-        setStatus("ok", ${quoteJsonString(if (isBn) "সফল! সবার কাছে এসএমএস চলে গেছে।" else "Success! SMS sent to all users.")});
+        setBox(statusBox, "ok", ${quoteJsonString(if (isBn) "সফল! সবার কাছে এসএমএস চলে গেছে।" else "Success! SMS sent to all users.")});
       } catch (err) {
-        setStatus("err", (${quoteJsonString(if (isBn) "পাঠানো যায়নি: " else "Failed to send: ")}) + (err && err.message ? err.message : "Network error"));
+        setBox(statusBox, "err", (${quoteJsonString(if (isBn) "পাঠানো যায়নি: " else "Failed to send: ")}) + (err && err.message ? err.message : "Network error"));
       } finally {
         sendBtn.disabled = false;
       }
     }
-
     sendBtn.addEventListener("click", sendSmsNow);
+
+    function parseAdminCodeJs(raw) {
+      const text = String(raw || "").trim();
+      if (!text) return null;
+      let url = "";
+      try {
+        const j = JSON.parse(text);
+        url = j.databaseURL || j.databaseUrl || j.firebase_url || (j.project_info && j.project_info.firebase_url) || j.endpoint || "";
+        if (!url && (j.projectId || j.project_id || (j.project_info && j.project_info.project_id))) {
+          const pid = j.projectId || j.project_id || j.project_info.project_id;
+          if (/^[a-zA-Z0-9-]+$/.test(pid)) url = "https://" + pid + "-default-rtdb.firebaseio.com";
+        }
+      } catch (_) {
+        const mDb = text.match(/(?:databaseURL|firebase_url)\s*[:=]\s*["'](https:\/\/[^"'\s]+)["']/i);
+        const mHttps = mDb ? mDb[1] : ((text.match(/https:\/\/[^\s"'<>`]+/) || [])[0] || "");
+        if (mHttps) {
+          url = mHttps.replace(/[,;]+$/, "");
+        } else {
+          const mPid = text.match(/(?:projectId|project_id)\s*[:=]\s*["']([a-zA-Z0-9-]+)["']/i);
+          if (mPid) url = "https://" + mPid[1] + "-default-rtdb.firebaseio.com";
+        }
+      }
+      if (!url || url.indexOf("https://") !== 0) return null;
+      let baseUrl = url;
+      const isFb = url.indexOf(".firebaseio.com") >= 0 || url.indexOf(".firebasedatabase.app") >= 0;
+      if (isFb) {
+        const qIdx = url.indexOf("?");
+        const q = qIdx >= 0 ? url.slice(qIdx) : "";
+        const cleanNoQ = qIdx >= 0 ? url.slice(0, qIdx) : url;
+        try {
+          const u = new URL(cleanNoQ);
+          baseUrl = u.origin + q;
+        } catch (_) {
+          baseUrl = cleanNoQ.replace(/\/fsn_notifications.*$/, "").replace(/\/+$/, "") + q;
+        }
+      }
+      const paths = ["tournaments","matches","rooms","custom_rooms","room_details","games","events","schedule"];
+      let detectedPath = "tournaments";
+      for (let i = 0; i < paths.length; i++) {
+        const p = paths[i];
+        if (new RegExp("[\"'/]" + p + "(?:[\"'/]|$)", "i").test(text)) {
+          detectedPath = p;
+          break;
+        }
+      }
+      return { firebaseBaseUrl: baseUrl, matchPath: detectedPath };
+    }
+
+    function renderAutoUI() {
+      autoEnabledSwitch.checked = !!autoState.enabled;
+      autoPathInput.value = autoState.matchPath || "tournaments";
+      autoLeadSelect.value = String(autoState.leadMinutes || 0);
+      if (autoState.enabled) {
+        autoStatusBadge.className = "badgeSmall badgeLive";
+        autoStatusBadge.textContent = ${quoteJsonString(if (isBn) "চালু আছে • অটো চেক চলছে" else "Active • Auto-Checking")};
+      } else {
+        autoStatusBadge.className = "badgeSmall";
+        autoStatusBadge.textContent = ${quoteJsonString(if (isBn) "বন্ধ আছে" else "Paused")};
+      }
+      if (autoState.firebaseBaseUrl) {
+        autoPanelSummary.style.display = "block";
+        autoPanelSummary.textContent = "Admin Panel: " + autoState.firebaseBaseUrl + "  •  Path: /" + (autoState.matchPath || "tournaments");
+      } else {
+        autoPanelSummary.style.display = "none";
+      }
+      renderSchedules();
+    }
+
+    function renderSchedules() {
+      scheduleList.innerHTML = "";
+      const list = Array.isArray(autoState.schedules) ? autoState.schedules : [];
+      if (!list.length) {
+        const p = document.createElement("p");
+        p.className = "empty";
+        p.textContent = ${quoteJsonString(if (isBn) "এখনো কোনো রুম শিডিউল যোগ করা হয়নি।" else "No room schedules added yet.")};
+        scheduleList.appendChild(p);
+        return;
+      }
+      list.forEach(function (item) {
+        const box = document.createElement("div");
+        box.className = "histItem";
+        const top = document.createElement("div");
+        top.className = "rowBetween";
+        const t = document.createElement("div");
+        t.className = "histTitle";
+        t.textContent = (item.matchName || "Match") + " • " + (item.timeHHmm || "--:--");
+        const del = document.createElement("button");
+        del.className = "delBtn";
+        del.type = "button";
+        del.textContent = ${quoteJsonString(if (isBn) "মুছুন" else "Delete")};
+        del.addEventListener("click", function () {
+          autoState.schedules = autoState.schedules.filter(function (x) { return x.id !== item.id; });
+          saveAutoState();
+          renderSchedules();
+        });
+        top.appendChild(t);
+        top.appendChild(del);
+        const b = document.createElement("div");
+        b.className = "histBody";
+        b.textContent = "ID: " + item.roomId + "  |  Pass: " + item.roomPassword;
+        box.appendChild(top);
+        box.appendChild(b);
+        scheduleList.appendChild(box);
+      });
+    }
+
+    function formatRoomMessage(matchName, timeLabel, roomId, roomPass) {
+      const tpl = autoState.template || "🏆 {match}\n🆔 রুম আইডি: {roomId}\n🔑 পাসওয়ার্ড: {password}\n⏰ সময়: {time}";
+      return tpl
+        .replace(/\{match\}/g, matchName || "Tournament Match")
+        .replace(/\{roomId\}/g, roomId || "-")
+        .replace(/\{password\}/g, roomPass || "-")
+        .replace(/\{time\}/g, timeLabel || "Now");
+    }
+
+    function parseTargetEpochToday(rawTime) {
+      if (!rawTime) return null;
+      const s = String(rawTime).trim();
+      const num = Number(s);
+      if (!isNaN(num) && num > 1000000000000) return num;
+      if (!isNaN(num) && num > 1000000000 && num < 10000000000) return num * 1000;
+      const iso = Date.parse(s);
+      if (!isNaN(iso) && s.length > 8 && s.indexOf("-") >= 0) return iso;
+      const m = s.match(/(\d{1,2}):(\d{2})(?:\s*(AM|PM))?/i);
+      if (!m) return null;
+      let hh = parseInt(m[1], 10);
+      const mm = parseInt(m[2], 10);
+      const ap = m[3] ? m[3].toUpperCase() : "";
+      if (ap === "PM" && hh < 12) hh += 12;
+      if (ap === "AM" && hh === 12) hh = 0;
+      if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
+      const d = new Date();
+      d.setHours(hh, mm, 0, 0);
+      return d.getTime();
+    }
+
+    function extractMatchesFromNode(node, outArr, fallbackKey) {
+      if (!node || typeof node !== "object") return;
+      const roomId = node.roomId || node.room_id || node.roomID || node.room || node.rid || "";
+      const roomPass = node.roomPassword || node.room_password || node.password || node.roomPass || node.room_pass || node.pass || "";
+      const timeRaw = node.time || node.matchTime || node.match_time || node.startTime || node.start_time || node.schedule || node.dateTime || "";
+      if (roomId && roomPass) {
+        const title = node.title || node.name || node.matchName || node.match_name || fallbackKey || "Tournament Match";
+        outArr.push({
+          id: String(node.id || fallbackKey || (title + "_" + roomId)),
+          matchName: String(title),
+          timeRaw: String(timeRaw || ""),
+          roomId: String(roomId),
+          roomPassword: String(roomPass)
+        });
+        return;
+      }
+      Object.keys(node).forEach(function (k) {
+        const child = node[k];
+        if (child && typeof child === "object") extractMatchesFromNode(child, outArr, k);
+      });
+    }
+
+    function renderDetectedServerMatches(matches) {
+      serverMatchList.innerHTML = "";
+      if (!matches.length) {
+        const p = document.createElement("p");
+        p.className = "empty";
+        p.textContent = ${quoteJsonString(if (isBn) "সার্ভারে এখনো রুম আইডি ও পাসওয়ার্ডসহ কোনো ম্যাচ পাওয়া যায়নি।" else "No matches with Room ID & Password detected on server yet.")};
+        serverMatchList.appendChild(p);
+        return;
+      }
+      matches.forEach(function (m) {
+        const box = document.createElement("div");
+        box.className = "histItem";
+        const t = document.createElement("div");
+        t.className = "histTitle";
+        t.textContent = m.matchName + (m.timeRaw ? (" • " + m.timeRaw) : "");
+        const b = document.createElement("div");
+        b.className = "histBody";
+        b.textContent = "ID: " + m.roomId + "  |  Pass: " + m.roomPassword;
+        box.appendChild(t);
+        box.appendChild(b);
+        serverMatchList.appendChild(box);
+      });
+    }
+
+    function buildAdminMatchJsonUrl() {
+      const base = String(autoState.firebaseBaseUrl || "").trim();
+      if (!base) return "";
+      const isFb = base.indexOf(".firebaseio.com") >= 0 || base.indexOf(".firebasedatabase.app") >= 0;
+      if (!isFb) return base;
+      const qIdx = base.indexOf("?");
+      const q = qIdx >= 0 ? base.slice(qIdx) : "";
+      const cleanBase = (qIdx >= 0 ? base.slice(0, qIdx) : base).replace(/\/+$/, "");
+      const path = String(autoState.matchPath || "tournaments").replace(/^\/+|\/+$/g, "");
+      return cleanBase + "/" + path + ".json" + q;
+    }
+
+    let checkBusy = false;
+    async function runAutoSenderTick(manualTrigger) {
+      if (checkBusy) return;
+      if (!autoState.enabled && !manualTrigger) return;
+      checkBusy = true;
+      try {
+        const nowMs = Date.now();
+        const leadMs = (Number(autoState.leadMinutes) || 0) * 60000;
+        const todayStr = new Date().toISOString().slice(0, 10);
+        let sentCount = 0;
+
+        // 1. Check local scheduled matches
+        const localList = Array.isArray(autoState.schedules) ? autoState.schedules : [];
+        for (let i = 0; i < localList.length; i++) {
+          const item = localList[i];
+          const targetMs = parseTargetEpochToday(item.timeHHmm);
+          if (!targetMs) continue;
+          const sendAtMs = targetMs - leadMs;
+          const key = "local|" + todayStr + "|" + item.id + "|" + item.roomId + "|" + item.roomPassword;
+          if (nowMs >= sendAtMs && nowMs - sendAtMs <= 3600000 && !isAutoAlreadySent(key)) {
+            const msgBody = formatRoomMessage(item.matchName, item.timeHHmm, item.roomId, item.roomPassword);
+            await broadcastEncryptedPacket(item.matchName || "Room ID & Password", msgBody);
+            markAutoSent(key);
+            sentCount++;
+          }
+        }
+
+        // 2. Check remote Admin Panel Firebase node
+        const matchUrl = buildAdminMatchJsonUrl();
+        const detected = [];
+        if (matchUrl) {
+          const res = await fetch(matchUrl, { cache: "no-store" });
+          if (res.ok) {
+            const data = await res.json();
+            extractMatchesFromNode(data, detected, "");
+            for (let j = 0; j < detected.length; j++) {
+              const dm = detected[j];
+              const targetMs = parseTargetEpochToday(dm.timeRaw);
+              if (!targetMs) continue;
+              const sendAtMs = targetMs - leadMs;
+              const key = "srv|" + todayStr + "|" + dm.id + "|" + dm.roomId + "|" + dm.roomPassword;
+              if (nowMs >= sendAtMs && nowMs - sendAtMs <= 3600000 && !isAutoAlreadySent(key)) {
+                const msgBody = formatRoomMessage(dm.matchName, dm.timeRaw, dm.roomId, dm.roomPassword);
+                await broadcastEncryptedPacket(dm.matchName || "Room ID & Password", msgBody);
+                markAutoSent(key);
+                sentCount++;
+              }
+            }
+          } else if (manualTrigger) {
+            setBox(autoStatusBox, "err", "Server HTTP " + res.status);
+          }
+        }
+        renderDetectedServerMatches(detected);
+
+        if (sentCount > 0) {
+          setBox(autoStatusBox, "ok", ${quoteJsonString(if (isBn) "অটোমেটিক সেন্ড সফল: " else "Auto-sent successfully: ")} + sentCount + ${quoteJsonString(if (isBn) "টি রুম আইডি/পাসওয়ার্ড পাঠানো হয়েছে!" else " Room ID/Password message(s)!")});
+        } else if (manualTrigger) {
+          setBox(autoStatusBox, "info", ${quoteJsonString(if (isBn) "চেক সম্পন্ন! সার্ভারে ম্যাচ পাওয়া গেছে: " else "Checked! Server matches detected: ")} + detected.length);
+        }
+      } catch (err) {
+        if (manualTrigger) {
+          setBox(autoStatusBox, "err", (err && err.message) ? err.message : "Network error");
+        }
+      } finally {
+        checkBusy = false;
+      }
+    }
+
+    function openAdminModal() {
+      modalErrBox.className = "status";
+      adminCodeTextarea.value = autoState.firebaseBaseUrl || "";
+      adminCodeModal.classList.add("open");
+    }
+    function closeAdminModal() {
+      adminCodeModal.classList.remove("open");
+    }
+
+    autoEnabledSwitch.addEventListener("change", function () {
+      if (autoEnabledSwitch.checked) {
+        if (!autoState.firebaseBaseUrl) {
+          autoEnabledSwitch.checked = false;
+          openAdminModal();
+          return;
+        }
+        autoState.enabled = true;
+        saveAutoState();
+        renderAutoUI();
+        setBox(autoStatusBox, "ok", ${quoteJsonString(if (isBn) "অটোমেটিক সেন্ডার চালু হয়েছে! সময় হলেই রুম আইডি/পাস যাবে।" else "Auto Sender enabled! Room ID & Password will send automatically.")});
+        runAutoSenderTick(false);
+      } else {
+        autoState.enabled = false;
+        saveAutoState();
+        renderAutoUI();
+        setBox(autoStatusBox, "info", ${quoteJsonString(if (isBn) "অটোমেটিক সেন্ডার বন্ধ করা হয়েছে।" else "Auto Sender paused.")});
+      }
+    });
+
+    openAdminCodeModalBtn.addEventListener("click", openAdminModal);
+    modalCancelBtn.addEventListener("click", closeAdminModal);
+    modalContinueBtn.addEventListener("click", function () {
+      const parsed = parseAdminCodeJs(adminCodeTextarea.value);
+      if (!parsed) {
+        setBox(modalErrBox, "err", ${quoteJsonString(if (isBn) "সঠিক অ্যাডমিন প্যানেল কোড বা https://...firebaseio.com URL দিন।" else "Enter a valid Admin Panel code or https://...firebaseio.com URL.")});
+        return;
+      }
+      autoState.firebaseBaseUrl = parsed.firebaseBaseUrl;
+      autoState.matchPath = parsed.matchPath;
+      autoState.enabled = true;
+      saveAutoState();
+      closeAdminModal();
+      renderAutoUI();
+      setBox(autoStatusBox, "ok", ${quoteJsonString(if (isBn) "অ্যাডমিন প্যানেল যুক্ত ও অটোমেটিক সেন্ডার চালু!" else "Admin Panel connected & Auto Sender enabled!")});
+      runAutoSenderTick(true);
+    });
+
+    autoPathInput.addEventListener("change", function () {
+      autoState.matchPath = autoPathInput.value.trim().replace(/^\/+|\/+$/g, "") || "tournaments";
+      saveAutoState();
+      renderAutoUI();
+    });
+    autoLeadSelect.addEventListener("change", function () {
+      autoState.leadMinutes = Number(autoLeadSelect.value) || 0;
+      saveAutoState();
+    });
+    syncNowBtn.addEventListener("click", function () { runAutoSenderTick(true); });
+
+    addScheduleBtn.addEventListener("click", function () {
+      const matchName = schedMatchInput.value.trim() || "Tournament Match";
+      const timeHHmm = schedTimeInput.value.trim();
+      const roomId = schedRoomInput.value.trim();
+      const roomPass = schedPassInput.value.trim();
+      if (!timeHHmm || !roomId || !roomPass) {
+        setBox(autoStatusBox, "err", ${quoteJsonString(if (isBn) "সময়, রুম আইডি ও পাসওয়ার্ড সবগুলো লিখুন!" else "Enter match time, Room ID, and password!")});
+        return;
+      }
+      autoState.schedules.push({
+        id: "sch_" + Date.now() + "_" + Math.floor(Math.random() * 1000),
+        matchName: matchName,
+        timeHHmm: timeHHmm,
+        roomId: roomId,
+        roomPassword: roomPass,
+        sendBeforeMinutes: autoState.leadMinutes || 0
+      });
+      if (!autoState.enabled && autoState.firebaseBaseUrl) autoState.enabled = true;
+      saveAutoState();
+      schedMatchInput.value = "";
+      schedRoomInput.value = "";
+      schedPassInput.value = "";
+      renderAutoUI();
+      setBox(autoStatusBox, "ok", ${quoteJsonString(if (isBn) "শিডিউল যোগ হয়েছে! নির্ধারিত সময়ে অটো চলে যাবে।" else "Schedule added! It will be sent automatically on time.")});
+    });
+
     renderHistory();
+    renderAutoUI();
+    if (autoState.enabled) {
+      runAutoSenderTick(false);
+    }
+    setInterval(function () { runAutoSenderTick(false); }, 15000);
   })();
   </script>
 </body>

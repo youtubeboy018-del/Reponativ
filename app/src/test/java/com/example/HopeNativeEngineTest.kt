@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.engine.AdminNotificationApi
+import com.example.engine.AppSeason
 import com.example.engine.BinaryManifestCompiler
 import com.example.engine.DeviceQuotaGuard
 import com.example.engine.HtmlToNativeParser
@@ -9,9 +10,11 @@ import com.example.engine.NativeUiNode
 import com.example.engine.PackageBuilderEngine
 import com.example.engine.PhpRuntimePreprocessor
 import com.example.engine.PremiumPlanManager
+import com.example.engine.SeasonalIconManager
 import com.example.engine.SubscriptionState
 import com.example.engine.TemplateCatalog
 import com.example.model.AppProject
+import com.example.model.AutoSenderRoomSchedule
 import com.example.model.CustomAssetItem
 import com.example.model.CustomNotificationConfig
 import com.example.model.CustomNotificationMessage
@@ -516,25 +519,35 @@ class HopeNativeEngineTest {
         assertEquals(0, deletedBypassSub.remainingProjectsOnFree(0))
         assertEquals(0, deletedBypassSub.remainingExportsOnFree())
 
-        // Exact example: key issued at 4:21 PM on 11-12-2026 => "421111226" (valid 4:21..4:31, invalid at 4:32)
+        // Exact user example: key issued at 12:09 on Dec 20, 2026 => "201220261209" (valid 12:09..12:19, invalid at 12:20)
         val tz = TimeZone.getTimeZone("Asia/Dhaka")
         val issueCal = Calendar.getInstance(tz).apply {
-            set(2026, Calendar.DECEMBER, 11, 16, 21, 0)
+            set(2026, Calendar.DECEMBER, 20, 12, 9, 0)
             set(Calendar.MILLISECOND, 0)
         }
-        val t421 = issueCal.timeInMillis
-        assertTrue(PremiumPlanManager.isSecretKeyValid("421111226", nowMs = t421, timeZone = tz))
-        assertTrue(PremiumPlanManager.isSecretKeyValid("1621111226", nowMs = t421, timeZone = tz))
-        assertTrue(PremiumPlanManager.isSecretKeyValid("421111226", nowMs = t421 + 10L * 60_000L, timeZone = tz)) // 4:31
-        assertFalse(PremiumPlanManager.isSecretKeyValid("421111226", nowMs = t421 + 11L * 60_000L, timeZone = tz)) // 4:32 expired
-        assertFalse(PremiumPlanManager.isSecretKeyValid("421101226", nowMs = t421, timeZone = tz)) // wrong date
+        val t1209 = issueCal.timeInMillis
+        assertTrue(PremiumPlanManager.isSecretKeyValid("201220261209", nowMs = t1209, timeZone = tz))
+        assertTrue(PremiumPlanManager.isSecretKeyValid("201220261209", nowMs = t1209 + 10L * 60_000L, timeZone = tz)) // 12:19
+        assertFalse(PremiumPlanManager.isSecretKeyValid("201220261209", nowMs = t1209 + 11L * 60_000L, timeZone = tz)) // 12:20 expired
+        assertFalse(PremiumPlanManager.isSecretKeyValid("191220261209", nowMs = t1209, timeZone = tz)) // wrong date
+        assertFalse(PremiumPlanManager.isSecretKeyValid("421111226", nowMs = t1209, timeZone = tz)) // old format rejected
 
-        // Midnight rollover check: key issued 23:55 on 11-12-2026 entered at 00:03 on 12-12-2026
-        val midnightCal = Calendar.getInstance(tz).apply {
-            set(2026, Calendar.DECEMBER, 12, 0, 3, 0)
+        // Afternoon 12h & 24h check: 4:21 PM (16:21) on Dec 20, 2026
+        val pmCal = Calendar.getInstance(tz).apply {
+            set(2026, Calendar.DECEMBER, 20, 16, 21, 0)
             set(Calendar.MILLISECOND, 0)
         }
-        assertTrue(PremiumPlanManager.isSecretKeyValid("2355111226", nowMs = midnightCal.timeInMillis, timeZone = tz))
+        val t421 = pmCal.timeInMillis
+        assertTrue(PremiumPlanManager.isSecretKeyValid("201220261621", nowMs = t421, timeZone = tz))
+        assertTrue(PremiumPlanManager.isSecretKeyValid("201220260421", nowMs = t421, timeZone = tz))
+        assertTrue(PremiumPlanManager.isSecretKeyValid("20122026421", nowMs = t421, timeZone = tz))
+
+        // Midnight rollover check: key issued 23:55 on Dec 19, 2026 entered at 00:03 on Dec 20, 2026
+        val midnightCal = Calendar.getInstance(tz).apply {
+            set(2026, Calendar.DECEMBER, 20, 0, 3, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        assertTrue(PremiumPlanManager.isSecretKeyValid("191220262355", nowMs = midnightCal.timeInMillis, timeZone = tz))
 
         // 7-day Premium lifecycle: Unlimited projects + 20 exports, single key per active cycle
         val activeSub = SubscriptionState(
@@ -844,6 +857,71 @@ class HopeNativeEngineTest {
         ZipFile(onResult.sourceZipFile).use { srcZip ->
             assertNotNull(srcZip.getEntry("sms_sender_companion.html"))
         }
+    }
+
+    @Test
+    fun seasonalIconMappingAndAutoSenderTournamentParsingWork() {
+        // Seasonal launcher icon rotation
+        assertEquals(AppSeason.WINTER, SeasonalIconManager.seasonForMonth(Calendar.DECEMBER))
+        assertEquals(AppSeason.WINTER, SeasonalIconManager.seasonForMonth(Calendar.JANUARY))
+        assertEquals(AppSeason.WINTER, SeasonalIconManager.seasonForMonth(Calendar.FEBRUARY))
+        assertEquals(AppSeason.SPRING, SeasonalIconManager.seasonForMonth(Calendar.MARCH))
+        assertEquals(AppSeason.SPRING, SeasonalIconManager.seasonForMonth(Calendar.MAY))
+        assertEquals(AppSeason.SUMMER, SeasonalIconManager.seasonForMonth(Calendar.JUNE))
+        assertEquals(AppSeason.SUMMER, SeasonalIconManager.seasonForMonth(Calendar.AUGUST))
+        assertEquals(AppSeason.AUTUMN, SeasonalIconManager.seasonForMonth(Calendar.SEPTEMBER))
+        assertEquals(AppSeason.AUTUMN, SeasonalIconManager.seasonForMonth(Calendar.NOVEMBER))
+
+        // Admin Panel code parsing for Automatic Message Sender (Tournament Room ID & Password)
+        val rawAdminHtml = """
+            <script>
+              const firebaseConfig = {
+                databaseURL: "https://ff-tourney-demo-default-rtdb.firebaseio.com",
+                projectId: "ff-tourney-demo"
+              };
+              const dbRef = firebase.database().ref('matches/squad');
+            </script>
+        """.trimIndent()
+
+        val parsed = AdminNotificationApi.parseAdminPanelCodeForAutoSender(rawAdminHtml, isBn = true)
+        assertTrue(parsed.isSuccess)
+        val info = parsed.getOrThrow()
+        assertEquals("https://ff-tourney-demo-default-rtdb.firebaseio.com", info.firebaseBaseUrl)
+        assertEquals("matches/squad", info.matchPath)
+
+        val baseCfg = CustomNotificationConfig(
+            autoSenderLeadMinutes = 5,
+            autoSenderSchedules = listOf(
+                AutoSenderRoomSchedule(
+                    id = "m1",
+                    matchName = "Final Squad Match",
+                    timeHHmm = "21:30",
+                    roomId = "884422",
+                    roomPassword = "7799",
+                    sendBeforeMinutes = 5
+                )
+            )
+        )
+        val applied = AdminNotificationApi.applyAdminPanelAutoSenderConfig(baseCfg, rawAdminHtml, info)
+        assertTrue(applied.adminPushEnabled)
+        assertTrue(applied.autoSenderEnabled)
+        assertEquals("matches/squad", applied.autoSenderMatchPath)
+
+        val project = AppProject(
+            id = 505L,
+            appName = "FF Tourney Pro",
+            packageName = "com.faysalnative.fftourneypro",
+            htmlContent = TemplateCatalog.starterHtmlDefault,
+            notificationConfig = applied
+        )
+        val html = AdminNotificationApi.generateSmsSenderAppHtml(project, applied, isBn = true)
+        assertTrue(html.contains("অটোমেটিক সেন্ডার"))
+        assertTrue(html.contains("অ্যাডমিন প্যানেলের কোড দিন"))
+        assertTrue(html.contains("884422"))
+        assertTrue(html.contains("7799"))
+        assertTrue(html.contains("matches/squad"))
+        assertTrue(html.contains("https://ff-tourney-demo-default-rtdb.firebaseio.com"))
+        assertTrue(html.contains("runAutoSenderTick"))
     }
 }
 

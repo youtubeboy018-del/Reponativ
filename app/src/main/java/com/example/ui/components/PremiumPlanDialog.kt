@@ -157,9 +157,9 @@ fun PremiumPlanDialog(
                 if (blockReason != null && (!isActive || blockReason == PremiumBlockReason.PREMIUM_QUOTA_EXHAUSTED)) {
                     val reasonText = when (blockReason) {
                         PremiumBlockReason.FREE_PROJECT_LIMIT -> if (isBn) {
-                            "ফ্রি প্ল্যানে সর্বোচ্চ ৩টি প্রজেক্ট তৈরি করা যায়। আনলিমিটেড প্রজেক্ট ও ২০টি APK/AAB বানাতে ৭ দিনের প্রিমিয়াম চালু করুন।"
+                            "ফ্রি প্ল্যানে সর্বোচ্চ ৩টি প্রজেক্ট বানানো যায়। এর বেশি প্রজেক্ট বানাতে প্রিমিয়াম প্ল্যান নিতে হবে—গোপন VIP কী পেতে আমাদের টেলিগ্রামে (${PremiumPlanManager.TELEGRAM_DISPLAY}) যোগাযোগ করুন।"
                         } else {
-                            "Free plan is limited to 3 projects. Activate 7-day Premium (unlimited projects & 20 APK/AAB exports) to continue."
+                            "Free plan allows up to 3 projects only. To create more projects, activate the Premium Plan—contact us on Telegram (${PremiumPlanManager.TELEGRAM_DISPLAY}) for a VIP key."
                         }
                         PremiumBlockReason.FREE_EXPORT_LIMIT -> if (isBn) {
                             "ফ্রি প্ল্যানে সর্বোচ্চ ৩টি APK/AAB এক্সপোর্ট করা যায়। আরও ২০টি এক্সপোর্ট আনলক করতে প্রিমিয়াম কী দিন।"

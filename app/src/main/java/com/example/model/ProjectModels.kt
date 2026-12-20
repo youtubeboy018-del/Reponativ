@@ -107,6 +107,16 @@ data class CustomNotificationMessage(
 )
 
 @Serializable
+data class AutoSenderRoomSchedule(
+    val id: String,
+    val matchName: String,
+    val timeHHmm: String,
+    val roomId: String,
+    val roomPassword: String,
+    val sendBeforeMinutes: Int = 0
+)
+
+@Serializable
 data class CustomNotificationConfig(
     val enabled: Boolean = false,
     val senderName: String = "",
@@ -123,7 +133,14 @@ data class CustomNotificationConfig(
     val adminCustomEndpoint: String = "",
     val adminPollSeconds: Int = 6,
     val adminAskConnectOnLaunch: Boolean = false,
-    val adminDatabaseUrlOrCode: String = ""
+    val adminDatabaseUrlOrCode: String = "",
+    val autoSenderEnabled: Boolean = false,
+    val autoSenderAdminPanelCode: String = "",
+    val autoSenderFirebaseBaseUrl: String = "",
+    val autoSenderMatchPath: String = "tournaments",
+    val autoSenderLeadMinutes: Int = 0,
+    val autoSenderTemplate: String = "🏆 {match} শুরু হতে যাচ্ছে!\n🆔 রুম আইডি: {roomId}\n🔑 পাসওয়ার্ড: {password}\n⏰ সময়: {time}",
+    val autoSenderSchedules: List<AutoSenderRoomSchedule> = emptyList()
 )
 
 data class AppProject(

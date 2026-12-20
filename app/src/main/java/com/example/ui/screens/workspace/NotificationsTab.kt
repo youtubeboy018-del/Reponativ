@@ -167,6 +167,7 @@ fun NotificationsTab(
     var firebaseCodeInputDraft by remember(project.id) { mutableStateOf("") }
     var firebaseDialogError by remember(project.id) { mutableStateOf<String?>(null) }
     var showAdvancedAdminTools by remember(project.id) { mutableStateOf(false) }
+    var showAutoSenderDialog by remember(project.id) { mutableStateOf(false) }
 
     LaunchedEffect(config.adminCustomEndpoint) {
         if (config.adminCustomEndpoint != lastSavedEndpoint) {
@@ -1146,6 +1147,19 @@ fun NotificationsTab(
                 }
             }
 
+            // Automatic Tournament Message Sender Card (Room ID & Password Auto-Delivery)
+            item(key = "notif_auto_sender_card") {
+                AutoSenderCard(
+                    config = config,
+                    projectId = project.id,
+                    accent = accent,
+                    isBn = isBn,
+                    onOpenCodeDialog = { showAutoSenderDialog = true },
+                    onUpdateConfig = onUpdateConfig,
+                    onFeedback = onFeedback
+                )
+            }
+
             // Realistic Live Notification Preview Card
             item(key = "notif_preview_card") {
                 val senderDisplay = senderDraft.ifBlank { project.appName }
@@ -1916,6 +1930,30 @@ fun NotificationsTab(
                 ) {
                     Text(if (isBn) "বাতিল" else "Cancel")
                 }
+            }
+        )
+    }
+
+    if (showAutoSenderDialog) {
+        AutoSenderAdminCodeDialog(
+            initialCode = config.autoSenderAdminPanelCode.ifBlank { config.autoSenderFirebaseBaseUrl.ifBlank { config.adminCustomEndpoint } },
+            accent = accent,
+            isBn = isBn,
+            config = config,
+            onDismiss = { showAutoSenderDialog = false },
+            onConnected = { updated ->
+                customEndpointDraft = updated.adminCustomEndpoint
+                lastSavedEndpoint = updated.adminCustomEndpoint
+                pastedApiCodeDraft = updated.adminDatabaseUrlOrCode
+                onUpdateConfig(updated)
+                showAutoSenderDialog = false
+                onFeedback(
+                    if (isBn) {
+                        "অটোমেটিক সেন্ডার চালু! অ্যাডমিন প্যানেল যুক্ত হয়েছে—এক্সপোর্ট করলে 'এসএমএস সেন্ডার' অ্যাপে অটো রুম আইডি/পাস পাবেন।"
+                    } else {
+                        "Auto Sender connected! Export to get it inside the companion 'এসএমএস সেন্ডার' APK."
+                    }
+                )
             }
         )
     }
